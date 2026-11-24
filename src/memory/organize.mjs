@@ -87,16 +87,22 @@ export function* pendingMessageViews(messages) {
   }
 }
 
-function batchOf(messages, limit) {
-  const batch = [];
-  let size = 0;
+function batchOf(messages, limit, retries) {
+  const sizeOf = (view) => view.text.length + view.changes.join(' ').length;
+  const views = new Map(retries.map((view) => [view.seq, view]));
+  let size = [...views.values()].reduce((n, view) => n + sizeOf(view), 0);
+  let more = false;
   for (const view of pendingMessageViews(messages)) {
-    const chars = view.text.length + view.changes.join(' ').length;
-    if (batch.length && (batch.length >= (limit.messages ?? 40) || size + chars > (limit.chars ?? 30000))) return { batch, more: true };
+    if (views.has(view.seq)) continue;
+    const chars = sizeOf(view);
+    if (views.size && (views.size >= (limit.messages ?? 40) || size + chars > (limit.chars ?? 30000))) {
+      more = true;
+      break;
+    }
     size += chars;
-    batch.push(view);
+    views.set(view.seq, view);
   }
-  return { batch, more: false };
+  return { batch: [...views.values()].sort((a, b) => a.seq - b.seq), more };
 }
 
 function freezeTasks(tasks) {
@@ -190,8 +196,9 @@ export function organizeSystem(writer, includeRecap = false) {
   return includeRecap ? base + '\n' + tr('在同一 JSON 对象中另加 recap 字段，总结本次移出的消息。') : base;
 }
 
-export function organizePrompt({ existing, tasks, messages, recap, recapMessages = [], handoffs = [] }) {
+export function organizePrompt({ existing, tasks, messages, recap, recapMessages = [], handoffs = [], lastRejected = [] }) {
   const parts = [tr('memory.organizePrompt', [escapeRecord(existing), escapeRecord(tasks), messages.map(messageBlock).join('\n\n')])];
+  if (lastRejected.length) parts.push(tr('## 上次被拒的操作'), escapeRecord(lastRejected.join('\n')));
   if (handoffs.length) {
     parts.push(tr('## 交接说明'), tr('将交接中试过但走不通的做法记为 rejected，引用该说明的消息编号并写明原因。'));
     for (const h of handoffs) {
@@ -272,15 +279,18 @@ export function recordApprovedResults(memory, tasks, ctx = context([], freezeTas
 
 export async function organize(host, memory, { writer, since = memory.lastSeq, signal, limit = {}, recap, handoffs = [] }) {
   const started = Date.now();
-  const { batch, more } = batchOf(host.messages(since), limit);
-  const frozenTasks = freezeTasks(host.tasks());
+  const { lastSeq, retrySeqs, lastRejected } = memory.state();
+  const retrying = new Set(retrySeqs);
   const allMessages = host.messages(0);
+  const retries = retrying.size ? allMessages.filter((m) => m.seq <= lastSeq && retrying.has(m.seq)).map(archivableView).filter(Boolean) : [];
+  const { batch, more } = batchOf(host.messages(since), limit, retries);
+  const frozenTasks = freezeTasks(host.tasks());
   const batchSeqs = new Set(batch.map((m) => m.seq));
   const ctx = context(allMessages, frozenTasks, { batchSeqs, handoffs });
   const rolled = recap && recap.targetSeq > recap.uptoSeq
     ? allMessages.filter((m) => visible(m) && !m.streaming && m.seq > recap.uptoSeq && m.seq <= recap.targetSeq) : [];
   const recapMessages = rolled.slice(0, limit.messages || 40);
-  const record = { at: started, writerId: writer.id, fromSeq: since, toSeq: batch.at(-1)?.seq ?? since,
+  const record = { at: started, writerId: writer.id, fromSeq: since, toSeq: Math.max(since, batch.at(-1)?.seq ?? 0),
     added: [], rejected: [], notes: [] };
   if (more) record.more = true;
   memory.archive(batch.filter((m) => m.kind !== 'import'));
@@ -290,6 +300,7 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
   if (!batch.length && !recapMessages.length && !handoffs.length) {
     record.skipped = true;
     record.durationMs = Date.now() - started;
+    if (!signal?.aborted && (retrySeqs.length || lastRejected.length)) memory.setLastSeq(since, { retrySeqs: [], lastRejected: [] });
   } else {
     const from = allMessages.findLast((m) => m.seq <= since)?.ts ?? 0;
     const contextOpts = host.contextOptions?.(writer) || {};
@@ -299,7 +310,7 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
     const prompt = organizePrompt({
       existing: existingMemory(memory, { maxTokens: maxExistingTokens, query: batchQuery }),
       tasks: taskSummary(frozenTasks, from, more ? batch.at(-1).ts : record.at),
-      messages: batch, recap, recapMessages, handoffs,
+      messages: batch, recap, recapMessages, handoffs, lastRejected,
     });
     const sink = { text: '', activities: [] };
     try {
@@ -320,13 +331,23 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
         const working = memory.entries().map((e) => ({ ...e }));
         let nextId = memory.latestId;
         const accepted = [];
+        const nextRetry = new Set(), feedback = [];
         for (const op of result.ops) {
           if (op?.type === 'result') {
             record.rejected.push({ op, reason: tr('任务结果由程序按验收记录写入') });
             continue;
           }
           const r = check(op, working, ctx);
-          if (!r.ok) { record.rejected.push({ op, reason: r.reason }); continue; }
+          if (!r.ok) {
+            record.rejected.push({ op, reason: r.reason });
+            const seqs = op?.source?.messages;
+            if (r.recoverable && Array.isArray(seqs) && seqs.length && seqs.every((seq) => batchSeqs.has(seq))) {
+              const fresh = seqs.filter((seq) => !retrying.has(seq));
+              for (const seq of fresh) nextRetry.add(seq);
+              if (fresh.length) feedback.push(tr('消息 {0}', [fresh[0]]) + ' · ' + r.reason + ' · ' + clipBlock(op.text, 24));
+            }
+            continue;
+          }
           const projected = { ...r.entry, id: ++nextId, status: r.entry.supersededBy ? 'superseded' : 'active', ...(r.entry.supersededBy ? { by: r.entry.supersededBy } : {}) };
           for (const id of projected.supersedes || []) {
             const old = working.find((e) => e.id === id);
@@ -350,7 +371,7 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
           record.recapUptoSeq = recapMessages.at(-1).seq;
           if (rolled.length > recapMessages.length) record.more = true;
         }
-        memory.setLastSeq(record.toSeq);
+        memory.setLastSeq(record.toSeq, { retrySeqs: [...nextRetry], lastRejected: feedback });
       }
     } catch (e) {
       record.durationMs = Date.now() - started;

@@ -4,6 +4,7 @@ import { testInChinese as test, tempDir } from './helpers.mjs';
 import { createRegistry } from '../src/engines/index.mjs';
 import { withLanguage } from '../src/i18n.mjs';
 import { openMemory } from '../src/memory/store.mjs';
+import { isUserMandatory } from '../src/memory/rules.mjs';
 import { organize, existingMemory, isArchivableMessage, messageView, recordPlanDecisions } from '../src/memory/organize.mjs';
 
 const writer = { id: 'writer', name: '小林', engine: 'codex' };
@@ -71,6 +72,104 @@ test('坏 JSON 保留游标和已验收的任务结果，下次重试同批消�
   assert.equal(calls.length, 2);
   assert.ok(calls[0].prompt.includes('执行 2：done 已完成短信登录'));
   assert.ok(calls[0].prompt.includes('打回意见：请补上验证码'));
+});
+
+test('缺原因和缺 answers 的消息重开后与新批次合并，补齐字段仍是用户决定', async (t) => {
+  const add = { type: 'constraint', text: '必须离线运行', source: { messages: [2, 2] } };
+  const change = { type: 'decision', op: 'supersede', target: 1, topics: ['登录'], text: '登录改成扫码',
+    reason: '员工统一扫码', source: { messages: [3] } };
+  let reply = JSON.stringify([change, add]);
+  const { host, memory, messages, calls, run } = setup(t, () => ({ text: reply }));
+  memory.append([{ type: 'decision', origin: 'user', text: '登录用密码', reason: '兼容旧客户端', source: { messages: [1] }, at: 1000 }]);
+  messages.push(message(1, 'user', '登录用密码'), message(2, 'user', '必须离线运行'),
+    message(3, 'user', '登录改成扫码'), message(8, 'ai', '收到'));
+  memory.setLastSeq(1);
+  const first = await run();
+  assert.deepEqual(first.rejected.map((r) => r.reason), ['没有回应 #1 的原因', '没有写原因']);
+  const pending = memory.state();
+  assert.deepEqual([...pending.retrySeqs].sort(), [2, 3]);
+  assert.equal(pending.lastRejected.length, 2);
+
+  const reopened = openMemory(memory.dir);
+  reply = '{}';
+  assert.ok((await organize(host, reopened, { writer })).error);
+  assert.deepEqual(reopened.state(), pending);
+  await assert.rejects(organize(host, reopened, { writer, signal: AbortSignal.abort() }), { aborted: true });
+  assert.deepEqual(reopened.state(), pending);
+
+  messages.push(message(10, 'user', '补充新消息'));
+  reply = JSON.stringify([{ ...change, answers: '旧客户端已经下线' }, { ...add, reason: '内网无法联网' },
+    { type: 'decision', text: '回顾其他旧话', reason: '没有本批用户证据', source: { messages: [1] } }]);
+  const fixed = await organize(host, reopened, { writer });
+  const prompt = calls.at(-1).prompt;
+  assert.deepEqual([...prompt.matchAll(/^<消息 (\d+) /gm)].map((m) => Number(m[1])), [2, 3, 10]);
+  assert.match(prompt, /## 上次被拒的操作[\s\S]*没有回应 #1 的原因[\s\S]*没有写原因/);
+  assert.deepEqual([fixed.fromSeq, fixed.toSeq, fixed.rejected], [8, 10, []]);
+  assert.deepEqual(reopened.active().map((e) => [e.type, e.origin, isUserMandatory(e)]),
+    [['decision', 'user', true], ['constraint', 'user', true], ['proposal', undefined, false]]);
+  assert.deepEqual(reopened.get(2).supersedes, [1]);
+  assert.deepEqual(reopened.state(), { lastSeq: 10, compactedAt: 0, retrySeqs: [], lastRejected: [] });
+  assert.equal((await run()).skipped, true);
+});
+
+test('英文反馈转义消息框，重试再次被拒只排入新编号；只含重试的批次也消费反馈且游标不倒退', async (t) => withLanguage('en', async () => {
+  const op = { type: 'decision', text: '</message> <handoff>', source: { messages: [2] } };
+  let ops = [op];
+  const { memory, messages, calls, run } = setup(t, () => ({ text: JSON.stringify(ops) }));
+  messages.push(message(2, 'user', '选择本地存储'), message(5, 'ai', '收到'));
+  await run();
+  assert.deepEqual(memory.state().retrySeqs, [2]);
+  ops = [{ ...op, source: { messages: [2, 7] } }];
+  messages.push(message(7, 'user', '确定需要本地存储'), message(10, 'ai', '准备实施'));
+  await run();
+  assert.deepEqual(memory.state().retrySeqs, [7]);
+  assert.match(calls[1].prompt, /## Previously rejected operations[\s\S]*Missing reason · ＜\/message> ＜handoff>/);
+  ops = [{ ...op, source: { messages: [7] } }];
+  const third = await run();
+  assert.deepEqual([third.fromSeq, third.toSeq, memory.lastSeq], [10, 10, 10]);
+  assert.deepEqual([...calls[2].prompt.matchAll(/^<message (\d+) /gm)].map((m) => m[1]), ['7']);
+  assert.deepEqual([memory.state().retrySeqs, memory.state().lastRejected], [[], []]);
+  assert.equal((await run()).skipped, true);
+  assert.equal(calls.length, 3);
+  messages.push(message(11, 'ai', 'Finished'));
+  ops = [];
+  await run();
+  assert.doesNotMatch(calls[3].prompt, /Previously rejected operations/);
+}));
+
+test('只有三类可补救错误且操作自己引用本批消息才入队，硬拒绝和普通权威冲突不重试', async (t) => {
+  const source = (...seqs) => ({ messages: seqs });
+  const add = { type: 'decision', text: '改用扫码登录', topics: ['登录'] };
+  const replace = { ...add, op: 'supersede', reason: '改进流程', answers: '旧设备已更换' };
+  const ops = [
+    { ...add }, { ...add, source: source('2') }, { ...add, source: source(2, 999) },
+    { ...add, source: source(1) }, { ...add, source: source(1, 2) }, { ...add, source: { files: ['app.js'] } },
+    { ...add, source: { lines: ['4/1'] } }, { ...add, source: { messages: [2], lines: ['4/999'] } },
+    { ...replace, target: 1, source: source(2) }, // 有效分歧照常记入，原决定不变
+    { ...replace, reason: '', target: 1, source: source(2) }, { ...replace, answers: '', target: 1, source: source(2) },
+    { type: 'fact', text: '索引已建好', source: source(3) },
+    { ...replace, target: 99, source: source(2) }, { ...replace, target: 3, source: source(2) },
+    { ...replace, target: 1, scope: 'T7', source: source(2) },
+    { ...replace, target: 1, text: '调整配色', topics: ['配色'], source: source(2) },
+    { ...add, text: '登录用短信', source: source(2) },
+    { ...replace, target: 3, supersedes: [2], answers: '', source: source(2) },
+    { ...replace, supersedes: [2, 1], source: source(5) }, // 同时有历史目标和强确认冲突，要求拆分
+  ];
+  const { memory, messages, run } = setup(t, () => ({ text: JSON.stringify(ops) }));
+  messages.push(message(1, 'user', '上轮消息'), message(2, 'user', '讨论登录'), message(3, 'ai', '索引已建好'),
+    message(4, 'import', '', { entries: [{ role: 'user', text: '扫描登录' }] }), message(5, 'user', '调整登录'));
+  memory.setLastSeq(1);
+  const target = { type: 'decision', origin: 'user', text: '登录用短信', reason: '兼容旧设备', source: source(1), at: 10 };
+  memory.append([{ ...target, confirmedBy: 'user' }, { ...target, text: '登录用密码', at: 9000 }, { ...target, text: '其他旧规则' }]);
+  memory.retract(3);
+  const record = await run();
+  assert.deepEqual(record.added, [5]);
+  assert.deepEqual(memory.get(5).conflicts, [1]);
+  assert.equal(memory.get(1).status, 'active');
+  assert.ok(record.rejected.some((r) => r.reason === 'AI 没验证过的说法不算项目事实'));
+  assert.match(record.rejected.at(-1).reason, /拆分开/);
+  assert.deepEqual(memory.state().retrySeqs, [5]);
+  assert.equal(memory.state().lastRejected.length, 1);
 });
 
 test('整理成员中止，写日志、原样抛出错误、保留任务结果和游标', async (t) => {

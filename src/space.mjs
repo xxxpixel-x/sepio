@@ -21,8 +21,7 @@ import { runAgentTurn } from './turn-runner.mjs';
 import { distillSystem, distillPrompt } from './task-prompts.mjs';
 import { normalizeAllowed } from './approvals.mjs';
 import { normalizeMembers } from './members.mjs';
-import { openMemory } from './memory/store.mjs';
-import { organize, recordPlanDecisions, recordApprovedResults, archivableView, pendingMessageViews } from './memory/organize.mjs';
+import { createMemoryService, messagesSince } from './memory/service.mjs';
 
 import { handoffSystem, handoffPrompt, budgetFor, contextWindowFor } from './context.mjs';
 
@@ -75,8 +74,6 @@ export class Space extends EventEmitter {
     this.handoffing = new Set();
     this.handoffJobs = new Map();
     this.handoffControllers = new Set();
-    this.memoryTimer = null;
-    this.memoryFirstPendingAt = 0;
     data.pendingConfigHandoffs = Object.assign(Object.create(null), data.pendingConfigHandoffs);
     for (const [id, snapshot] of Object.entries(data.pendingConfigHandoffs)) data.memberState[id] ??= snapshot.oldState;
     data.allowedPrograms = normalizeAllowed(data.allowedPrograms);
@@ -88,6 +85,8 @@ export class Space extends EventEmitter {
     this.numberMessages(); // 旧空间：按顺序补上消息编号
     this.ws = new Workspace(this.workspacePath, path.join(this.dir, 'history.json'));
     this.attachments = new Attachments(this.dir, (a) => this.checkAttachment(a));
+    this.memoryHost = this.createMemoryHost();
+    this.memoryService = createMemoryService(this.memoryHost);
     this.chatHost = this.createChatHost();
     this.chat = new Chat(this.chatHost);
     this.importHost = this.createImportHost();
@@ -98,16 +97,7 @@ export class Space extends EventEmitter {
     this.runHost = this.createRunHost();
     // 任务空间只有一个任务；聊天空间没有任务
     this.run = data.kind === 'task' && data.runs[0] ? new TaskRun(this.runHost, data.runs[0]) : null;
-    if (this.run) recordPlanDecisions(this.memory, this.run.data);
-    this.memoryHost = this.createMemoryHost();
-    this.approvedSeen = this.approvedKey();
-    // 重启后按 lastSeq、未完成 recapTargetSeq 与持久化交接便笺补欠账。
-    if (this.memoryAutoEnabled && (data.messages.length || data.recapTargetSeq > data.recap.uptoSeq || this.pendingHandoffNotes.length)) {
-      const backlog = this.memoryBacklog();
-      if (backlog.needsRecap || backlog.hasHandoffs || backlog.meetsThreshold) {
-        this.scheduleMemoryOrganize({ immediate: backlog.needsRecap || backlog.hasHandoffs || backlog.hitsBatchCap });
-      }
-    }
+    this.memoryService.restore(this.run?.data);
   }
 
   get isTask() { return this.data.kind === 'task'; }
@@ -138,16 +128,8 @@ export class Space extends EventEmitter {
     const space = this;
     return {
       ...this.contextHost(),
-      recordApprovedTask: (task) => {
-        const rec = recordApprovedResults(space.memory, [task]);
-        if (rec.added.length) space.emitEvent({ type: 'memory_changed' });
-        return rec;
-      },
-      recordPlanDecisions: (run) => {
-        const before = space.memory.latestId;
-        recordPlanDecisions(space.memory, run);
-        if (space.memory.latestId > before) space.emitEvent({ type: 'memory_changed' });
-      },
+      recordApprovedTask: (task) => space.memoryService.recordApproved([task]),
+      recordPlanDecisions: (run) => space.memoryService.recordPlan(run),
       get members() { return space.data.members; },
       get access() { return space.data.access; },
       get workspacePath() { return space.workspacePath; },
@@ -227,26 +209,48 @@ export class Space extends EventEmitter {
     };
   }
 
-  /** 记忆库整理用的宿主接口：memory/organize.mjs 只通过它读空间（只读）。 */
+  /** 记忆库宿主：服务和整理者均通过这里读取当前空间与运行期配置。 */
   createMemoryHost() {
     const space = this;
     return {
+      get dir() { return space.dir; },
+      get clock() { return Space.clock; },
+      get memoryAuto() { return Space.memoryAuto; },
+      get memoryDebounceMs() { return Space.memoryDebounceMs; },
+      get memoryMaxWaitMs() { return Space.memoryMaxWaitMs; },
+      get memoryMinUserMessages() { return Space.memoryMinUserMessages; },
+      get memoryMinChars() { return Space.memoryMinChars; },
+      get memoryCompactThreshold() { return Space.memoryCompactThreshold; },
+      get isTask() { return space.isTask; },
+      get deleting() { return space.deleting; },
+      get deleted() { return space.deleted; },
+      get closing() { return space.closing; },
+      get finished() { return space.finished; },
+      get allMessages() { return space.data.messages; },
+      get recap() { return space.data.recap; },
+      get recapTargetSeq() { return space.data.recapTargetSeq; },
+      set recapTargetSeq(seq) { space.data.recapTargetSeq = seq; },
+      get lastCompactedSeq() { return space.data.lastCompactedSeq; },
+      set lastCompactedSeq(seq) { space.data.lastCompactedSeq = seq; },
+      get organizeLogs() { return space.data.organizeLogs; },
+      get pendingHandoffNotes() { return space.pendingHandoffNotes; },
+      get auto() { return space.data.memoryAuto; },
+      set auto(enabled) { space.data.memoryAuto = enabled; },
+      get writerId() { return space.data.memoryWriterId; },
+      set writerId(id) {
+        if (id) space.data.memoryWriterId = id;
+        else delete space.data.memoryWriterId;
+      },
+      emit: (ev) => space.emitEvent(ev),
+      save: () => space.save(),
+      track: (operation) => space.track(operation),
       get registry() { return space.registry; },
       get members() { return space.data.members; },
       get workspacePath() { return space.workspacePath; },
       get kind() { return space.data.kind; },
       get access() { return space.data.access; },
       contextOptions: (member) => space.contextOptions(member),
-      // 编号大于 since 的消息，按编号排；遇到还在写的就停，免得跳过它
-      messages: (since = 0) => {
-        const out = [];
-        for (const m of [...space.data.messages].sort((a, b) => a.seq - b.seq)) {
-          if (!(m.seq > since)) continue;
-          if (m.streaming) break;
-          out.push(m);
-        }
-        return out;
-      },
+      messages: (since) => messagesSince(space.data.messages, since),
       tasks: () => space.run?.data.tasks || [],
     };
   }
@@ -393,15 +397,7 @@ export class Space extends EventEmitter {
     this.resetChangedSessions(previous, oldAccess);
     if ('maxTurns' in patch) this.data.maxTurns = clampInt(patch.maxTurns, 1, 30, this.data.maxTurns);
     if ('allowedPrograms' in patch) this.data.allowedPrograms = normalizeAllowed(patch.allowedPrograms);
-    // 整理记忆库的成员（不给或已不在空间里：走全局设置或第一个成员）
-    if ('memoryWriterId' in patch) {
-      if (this.data.members.some((m) => m.id === patch.memoryWriterId)) this.data.memoryWriterId = patch.memoryWriterId;
-      else delete this.data.memoryWriterId;
-    }
-    if (typeof patch.memoryAuto === 'boolean') {
-      this.data.memoryAuto = patch.memoryAuto;
-      if (!patch.memoryAuto) this.clearMemoryTimer();
-    }
+    this.memoryService.updateSettings(patch);
     // 任务空间的选项：计划确认方式、审阅计划、自动通过、最多同时几个、协调者
     if (this.run && patch.task) this.run.updateSettings(patch.task);
     this.save();
@@ -627,45 +623,31 @@ export class Space extends EventEmitter {
   }
 
   // ---------- 记忆库 ----------
-  get memoryDir() { return path.join(this.dir, 'memory'); }
-  get memoryAutoEnabled() { return Space.memoryAuto && this.data.memoryAuto !== false; }
-  get memoryAskCount() {
-    if (!fs.existsSync(path.join(this.memoryDir, 'entries.jsonl'))) return 0;
-    return this.memory.active().filter((e) => e.ask === true).length;
-  }
-
-  archiveMessage(msg, { overwrite = false } = {}) {
-    if (!Number.isInteger(msg?.seq)) return;
-    const view = archivableView(msg);
-    if (!view) return;
-    try { this.memory.archive([view], { overwrite }); } catch (e) { console.warn(tr('归档消息失败：'), e.message); }
-  }
-
-  archiveSnapshot() {
-    const toWrite = [], toOverwrite = [];
-    for (const m of this.data.messages) {
-      if (!Number.isInteger(m.seq)) continue;
-      const view = archivableView(m);
-      if (!view) continue;
-      if (m.kind === 'import') toOverwrite.push(view);
-      else toWrite.push(view);
-    }
-    try {
-      if (toWrite.length) this.memory.archive(toWrite);
-      if (toOverwrite.length) this.memory.archive(toOverwrite, { overwrite: true });
-    } catch (e) { console.warn(tr('归档消息失败：'), e.message); }
-  }
-
-  rollover(seq) {
-    if (seq <= this.data.recapTargetSeq) return;
-    if (seq > this.data.lastCompactedSeq && this.memory.compactableCount() >= Space.memoryCompactThreshold) {
-      this.memory.compact();
-      this.data.lastCompactedSeq = seq;
-    }
-    this.data.recapTargetSeq = seq;
-    this.save();
-    if (this.memoryAutoEnabled) this.scheduleMemoryOrganize({ immediate: true });
-  }
+  get memory() { return this.memoryService.memory; }
+  get memoryStore() { return this.memoryService.memory; }
+  get memoryDir() { return this.memory.dir; }
+  get memoryAskCount() { return this.memoryService.askCount; }
+  get memoryAutoEnabled() { return this.memoryService.autoEnabled; }
+  get memoryWriter() { return this.memoryService.resolveWriter().writer; }
+  get memoryRun() { return this.memoryService.run; }
+  get memoryTimer() { return this.memoryService.timer; }
+  get memoryFirstPendingAt() { return this.memoryService.firstPendingAt; }
+  get memoryController() { return this.memoryService.controller; }
+  get memoryAgain() { return this.memoryService.again; }
+  set memoryAgain(value) { this.memoryService.again = value; }
+  archiveMessage(msg, options) { return this.memoryService.archiveMessage(msg, options); }
+  archiveSnapshot() { return this.memoryService.archiveSnapshot(); }
+  rollover(seq) { return this.memoryService.rollover(seq); }
+  resolveMemoryWriter() { return this.memoryService.resolveWriter(); }
+  approvedKey() { return this.memoryService.approvedKey(); }
+  memoryBacklog() { return this.memoryService.backlog(); }
+  clearMemoryTimer(options) { return this.memoryService.clearTimer(options); }
+  scheduleMemoryOrganize(options) { return this.memoryService.schedule(options); }
+  organizeMemory(options) { return this.memoryService.organize(options); }
+  recordOrganizerRun(record, uptoSeq) { return this.memoryService.recordOrganizerRun(record, uptoSeq); }
+  applyMemoryAction(entryId, body) { return this.memoryService.applyAction(entryId, body); }
+  memoryView() { return this.memoryService.view(); }
+  memoryTrigger(ev) { return this.memoryService.trigger(ev); }
 
   recapView() { return { ...this.data.recap }; }
 
@@ -751,8 +733,7 @@ export class Space extends EventEmitter {
       const current = this.data.members.find((m) => m.id === id);
       if (replacing && current && this.sessionMode(current) && summary) this.data.memberState[id] = { pendingHandoff: summary };
       if (summary) {
-        this.pendingHandoffNotes.push({ memberId: id, memberName: member.name, engine: member.engine || '', model: member.model || '', summary, at: handoff.at, anchorSeq });
-        if (this.memoryAutoEnabled) this.organizeMemory();
+        this.memoryService.addHandoff({ memberId: id, memberName: member.name, engine: member.engine || '', model: member.model || '', summary, at: handoff.at, anchorSeq });
       }
       this.save();
       this.emitEvent({ type: 'handoff', memberId: id, handoff });
@@ -776,345 +757,6 @@ export class Space extends EventEmitter {
     return job;
   }
 
-  get memory() { return (this.memoryStore ||= openMemory(this.memoryDir)); }
-
-  resolveMemoryWriter() {
-    if (this.data.memoryWriterId) {
-      const explicit = this.data.members.find((m) => m.id === this.data.memoryWriterId);
-      if (explicit) return { writer: explicit, source: 'space', error: null };
-    }
-    const settings = this.registry.settings?.get?.();
-    const org = settings?.memoryOrganizer;
-    if (org?.engine) {
-      const isMock = this.registry.list().some((e) => e.label?.startsWith('演示') || e.label?.startsWith('Demo'));
-      if (org.engine === 'gemini') {
-        if (!isMock && !settings.gemini?.apiKey) {
-          return { writer: null, source: 'global', error: tr('全局记忆整理模型（Gemini API）未配置 API key，请在设置中检查') };
-        }
-        return { writer: { id: 'global:gemini', name: 'Gemini', engine: 'gemini', model: org.model || '' }, source: 'global', error: null };
-      }
-      if (org.engine.startsWith('openai:')) {
-        const pid = org.engine.slice('openai:'.length);
-        const provider = (settings.providers || []).find((p) => p.id === pid);
-        if (!provider || (!isMock && !provider.baseUrl?.trim())) {
-          return { writer: null, source: 'global', error: tr('全局记忆整理模型指定的接口已失效，请在设置中重新选择') };
-        }
-        return { writer: { id: `global:${org.engine}`, name: provider.name || 'AI', engine: org.engine, model: org.model || provider.model || '' }, source: 'global', error: null };
-      }
-      return { writer: null, source: 'global', error: tr('全局记忆整理模型配置无效，请在设置中重新选择') };
-    }
-    const first = this.data.members[0] || null;
-    return { writer: first, source: 'first', error: null };
-  }
-
-  get memoryWriter() { return this.resolveMemoryWriter().writer; }
-
-  /** 子任务通过的情况（编号 + 通过时间），用来发现新通过的子任务。 */
-  approvedKey() {
-    return (this.run?.data.tasks || []).filter((t) => t.status === 'approved').map((t) => `${t.id}@${t.approvedAt}`).join(',');
-  }
-
-  memoryBacklog() {
-    let count = 0, userCount = 0, chars = 0;
-    for (const view of pendingMessageViews(this.memoryHost.messages(this.memory.lastSeq))) {
-      count++;
-      if (view.kind === 'user') userCount++;
-      chars += view.text.length + view.changes.join(' ').length;
-    }
-    const needsRecap = this.data.recapTargetSeq > (this.data.recap?.uptoSeq || 0);
-    const hasHandoffs = this.pendingHandoffNotes.length > 0;
-    const meetsThreshold = userCount >= Space.memoryMinUserMessages || chars >= Space.memoryMinChars || count >= 40;
-    const hitsBatchCap = count >= 40 || chars >= 30000;
-    return { count, userCount, chars, needsRecap, hasHandoffs, meetsThreshold, hitsBatchCap };
-  }
-
-  clearMemoryTimer({ resetPendingAt = true } = {}) {
-    if (this.memoryTimer != null) Space.clock.clearTimeout(this.memoryTimer);
-    this.memoryTimer = null;
-    if (resetPendingAt) this.memoryFirstPendingAt = 0;
-  }
-
-  scheduleMemoryOrganize({ immediate = false } = {}) {
-    if (this.deleting || this.deleted || this.closing || !this.memoryAutoEnabled) {
-      this.clearMemoryTimer();
-      return;
-    }
-    const b = this.memoryBacklog();
-    if (immediate || b.needsRecap || b.hasHandoffs || b.hitsBatchCap) {
-      this.clearMemoryTimer();
-      this.organizeMemory();
-      return;
-    }
-    if (!b.meetsThreshold) return;
-    if (Space.memoryDebounceMs <= 0) {
-      this.clearMemoryTimer();
-      this.organizeMemory();
-      return;
-    }
-    const now = Space.clock.now();
-    this.memoryFirstPendingAt ||= now;
-    const elapsed = now - this.memoryFirstPendingAt;
-    const delay = Math.min(Space.memoryDebounceMs, Math.max(0, Space.memoryMaxWaitMs - elapsed));
-    if (this.memoryTimer != null) Space.clock.clearTimeout(this.memoryTimer);
-    const timer = Space.clock.setTimeout(() => {
-      if (this.memoryTimer !== timer) return;
-      this.clearMemoryTimer();
-      if (!this.deleting && !this.deleted && !this.closing && this.memoryAutoEnabled) this.organizeMemory();
-    }, delay);
-    timer?.unref?.();
-    this.memoryTimer = timer;
-  }
-
-  /**
-   * 空闲时把新的聊天和任务结果整理进记忆库：在后台进行，不阻塞下一轮；
-   * 正在整理时又来新内容就排到下一次。整理失败只记日志（memory/organize.jsonl），不影响聊天。
-   */
-  organizeMemory({ manual = false } = {}) {
-    if (this.deleting || this.deleted || this.closing || !this.data.members.length) return null;
-    this.clearMemoryTimer();
-    const resolved = this.resolveMemoryWriter();
-    if (!resolved.writer) {
-      const msg = resolved.error || tr('没有可用的记忆整理成员');
-      this.memory.log({ at: Date.now(), writerId: null, fromSeq: this.memory.lastSeq, toSeq: this.memory.lastSeq, added: [], rejected: [], notes: [], error: msg });
-      this.emitEvent({ type: 'notice', level: 'error', text: msg });
-      return null;
-    }
-    if (this.memoryRun) { this.memoryAgain = true; return this.memoryRun; }
-    this.memoryAgain = false;
-    const controller = new AbortController();
-    this.memoryController = controller;
-    const writer = resolved.writer;
-    const work = (async () => {
-      await new Promise((resolve) => setImmediate(resolve));
-      let next = false;
-      try {
-        const recap = { ...this.data.recap, targetSeq: this.data.recapTargetSeq };
-        const handoffs = this.pendingHandoffNotes.slice();
-        const r = await organize(this.memoryHost, this.memory, { writer, signal: controller.signal, recap, handoffs });
-        if (controller.signal.aborted) return;
-        next = !!r.more && !r.error;
-        if (!r.skipped) {
-          const log = this.recordOrganizerRun(r, recap.uptoSeq);
-          if (!r.error) this.pendingHandoffNotes.splice(0, handoffs.length);
-          if (r.recapText && this.data.recap.version === recap.version) {
-            Object.assign(this.data.recap, { text: [recap.text, r.recapText].filter(Boolean).join('\n\n'),
-              uptoSeq: r.recapUptoSeq, version: recap.version + 1, updatedAt: Date.now() });
-            this.emitEvent({ type: 'recap', recap: this.recapView() });
-          } else if (r.recapText) log.note = tr('前情提要已经更新');
-          this.save();
-          if (r.added.length || manual) this.emitEvent({ type: 'memory_changed' });
-        } else if (r.added.length) {
-          this.emitEvent({ type: 'memory_changed' });
-        }
-      } catch (e) {
-        if (e.organizeRecord && !controller.signal.aborted) {
-          this.recordOrganizerRun(e.organizeRecord, this.data.recap.uptoSeq);
-          this.save();
-        }
-        if (!e.aborted) console.warn(tr('整理记忆库失败：'), e.message);
-      } finally {
-        this.memoryRun = null;
-        this.memoryController = null;
-      }
-      if ((next || this.memoryAgain) && !controller.signal.aborted) this.organizeMemory();
-    })();
-    this.memoryRun = this.track(work);
-    return this.memoryRun;
-  }
-
-  recordOrganizerRun(record, uptoSeq) {
-    const log = { at: record.at, memberId: record.writerId, fromSeq: record.fromSeq, toSeq: record.toSeq,
-      recapUptoSeq: record.recapUptoSeq ?? uptoSeq, usage: record.usage ?? null,
-      ...(record.durationMs != null ? { durationMs: record.durationMs } : {}),
-      ...(record.toolCalls != null ? { toolCalls: record.toolCalls } : {}) };
-    if (record.error) log.error = record.error;
-    this.data.organizeLogs.push(log);
-    this.data.organizeLogs.splice(0, Math.max(0, this.data.organizeLogs.length - 100));
-    return log;
-  }
-
-  /** 面板人工纠偏（程序直写，白名单校验，严守只追加与并发 409）。 */
-  applyMemoryAction(entryId, body = {}) {
-    if (this.deleting || this.deleted) throw Object.assign(new Error(tr('这个空间正在删除，请稍等')), { status: 409 });
-    if (this.finished) throw Object.assign(new Error(tr('这个任务已经结束，不能修改记忆库')), { status: 409 });
-    if (!Number.isSafeInteger(entryId) || entryId < 1) throw Object.assign(new Error(tr('条目编号不合法')), { status: 400 });
-    const action = typeof body?.action === 'string' ? body.action.trim() : '';
-    const ALLOWED_ACTIONS = new Set(['retract', 'edit', 'accept', 'reject', 'answer']);
-    const EDITABLE_TYPES = new Set(['decision', 'constraint', 'preference', 'rejected', 'fact', 'question', 'proposal', 'disagreement']);
-    const USER_ORIGIN_TYPES = new Set(['decision', 'constraint', 'preference', 'rejected']);
-    if (!ALLOWED_ACTIONS.has(action)) throw Object.assign(new Error(tr('不支持的记忆库操作')), { status: 400 });
-
-    const cleanText = (s, max) => typeof s === 'string' ? s.trim().replace(/[\r\n]+/g, ' ').slice(0, max) : '';
-    const compact = (s) => cleanText(s, 300).replace(/\s/g, '');
-    const entries = this.memory.entries();
-    const target = entries.find((e) => e.id === entryId);
-    if (!target) throw Object.assign(new Error(tr('条目 #{0} 不存在', [entryId])), { status: 404 });
-
-    if (action === 'retract') {
-      if (target.status === 'retracted') throw Object.assign(new Error(tr('这条记忆已经撤回了')), { status: 409 });
-      if (target.status !== 'active') throw Object.assign(new Error(tr('这条记忆已失效或已处理，请刷新')), { status: 409 });
-      const seqAt = this.data.messages.reduce((n, m) => Math.max(n, Number.isInteger(m.seq) ? m.seq : 0), 0);
-      const { control, entry } = this.memory.retract(entryId, { seqAt });
-      this.emitEvent({ type: 'memory_changed' });
-      return { ok: true, action, control, entry, hadSupersedes: !!(target.supersedes?.length), memory: this.memoryView() };
-    }
-
-    if (target.status !== 'active') throw Object.assign(new Error(tr('这条记忆已失效或已处理，请刷新')), { status: 409 });
-
-    const now = Date.now();
-    const baseMeta = {
-      source: structuredClone(target.source || {}),
-      topics: [...(target.topics || [])],
-      files: [...(target.files || [])],
-      related: [...(target.related || [])],
-      ...(target.task ? { task: target.task } : {}),
-    };
-    const assertNotDup = (next, excludeIds = []) => {
-      const excluded = new Set(excludeIds);
-      const dup = entries.find((e) => e.status === 'active' && !excluded.has(e.id)
-        && e.type === next.type && cleanText(e.scope, 100) === cleanText(next.scope, 100)
-        && cleanText(e.task, 100) === cleanText(next.task, 100) && compact(e.text) === compact(next.text));
-      if (dup) throw Object.assign(new Error(tr('和 #{0} 重复', [dup.id])), { status: 409 });
-    };
-
-    let record;
-    if (action === 'edit') {
-      if (target.type === 'result') throw Object.assign(new Error(tr('任务结果不支持直接编辑，如需作废请点撤回')), { status: 400 });
-      const type = body.type != null && body.type !== '' ? cleanText(body.type, 30) : target.type;
-      if (!EDITABLE_TYPES.has(type)) throw Object.assign(new Error(tr('不允许改为该条目类型')), { status: 400 });
-      const text = cleanText(body.text, 300);
-      if (!text) throw Object.assign(new Error(tr('条目内容为空')), { status: 400 });
-      const reason = body.reason !== undefined ? cleanText(body.reason, 200) : cleanText(target.reason, 200);
-      record = {
-        ...baseMeta,
-        type,
-        ...(USER_ORIGIN_TYPES.has(type) ? { origin: 'user' } : {}),
-        confirmedBy: 'user',
-        text,
-        ...(reason ? { reason } : {}),
-        scope: target.scope || '',
-        supersedes: [entryId],
-        at: now,
-      };
-      assertNotDup(record, [entryId]);
-    } else if (action === 'accept') {
-      if (!['disagreement', 'proposal'].includes(target.type)) throw Object.assign(new Error(tr('只能采纳分歧或提议')), { status: 400 });
-      if (target.type === 'disagreement') {
-        const proposed = target.proposed || {};
-        const type = body.type != null && body.type !== '' ? cleanText(body.type, 30) : (EDITABLE_TYPES.has(proposed.type) ? proposed.type : 'decision');
-        if (!EDITABLE_TYPES.has(type)) throw Object.assign(new Error(tr('不允许改为该条目类型')), { status: 400 });
-        const text = cleanText(body.text, 300) || cleanText(proposed.text, 300) || target.text;
-        if (!text) throw Object.assign(new Error(tr('条目内容为空')), { status: 400 });
-        const reason = body.reason !== undefined ? cleanText(body.reason, 200) : cleanText(proposed.reason || target.reason || '', 200);
-        const liveConflicts = (target.conflicts || []).filter((cid) => entries.find((e) => e.id === cid)?.status === 'active');
-        const firstConflict = liveConflicts.length ? entries.find((e) => e.id === liveConflicts[0]) : null;
-        const scope = firstConflict?.scope ?? target.scope ?? '';
-        record = {
-          ...baseMeta,
-          type,
-          ...(USER_ORIGIN_TYPES.has(type) ? { origin: 'user' } : {}),
-          confirmedBy: 'user',
-          text,
-          ...(reason ? { reason } : {}),
-          scope,
-          resolves: [entryId],
-          ...(liveConflicts.length ? { supersedes: liveConflicts } : {}),
-          at: now,
-        };
-        assertNotDup(record, [entryId, ...liveConflicts]);
-      } else {
-        const text = cleanText(body.text, 300) || target.text;
-        const reason = body.reason !== undefined ? cleanText(body.reason, 200) : cleanText(target.reason || '', 200);
-        record = {
-          ...baseMeta,
-          type: 'decision',
-          origin: 'user',
-          confirmedBy: 'user',
-          text,
-          ...(reason ? { reason } : {}),
-          scope: target.scope || '',
-          resolves: [entryId],
-          at: now,
-        };
-        assertNotDup(record, [entryId]);
-      }
-    } else if (action === 'reject') {
-      if (!['disagreement', 'proposal'].includes(target.type)) throw Object.assign(new Error(tr('只能驳回分歧或提议')), { status: 400 });
-      const text = cleanText(body.text, 300) || cleanText(target.proposed?.text, 300) || target.text;
-      const reason = cleanText(body.reason, 200);
-      record = {
-        ...baseMeta,
-        type: 'rejected',
-        origin: 'user',
-        confirmedBy: 'user',
-        text,
-        ...(reason ? { reason } : {}),
-        scope: target.scope || '',
-        resolves: [entryId],
-        at: now,
-      };
-      assertNotDup(record, [entryId]);
-    } else if (action === 'answer') {
-      if (target.type !== 'question') throw Object.assign(new Error(tr('只能回答问题类型的条目')), { status: 400 });
-      const text = cleanText(body.text, 300);
-      if (!text) throw Object.assign(new Error(tr('请填写回答内容')), { status: 400 });
-      const type = body.type === 'fact' ? 'fact' : 'decision';
-      const reason = cleanText(body.reason, 200);
-      record = {
-        ...baseMeta,
-        type,
-        ...(type === 'decision' ? { origin: 'user' } : {}),
-        confirmedBy: 'user',
-        text,
-        ...(reason ? { reason } : {}),
-        scope: target.scope || '',
-        resolves: [entryId],
-        at: now,
-      };
-      assertNotDup(record, [entryId]);
-    }
-
-    const [saved] = this.memory.append([record]);
-    this.emitEvent({ type: 'memory_changed' });
-    return { ok: true, action, entry: saved, memory: this.memoryView() };
-  }
-
-  /** 查看记忆库（面板与排查用）。 */
-  memoryView() {
-    if (this.deleting || this.deleted) throw Object.assign(new Error(tr('这个空间正在删除，请稍等')), { status: 409 });
-    const mem = this.memory;
-    const resolved = this.resolveMemoryWriter();
-    const entries = mem.entries();
-    return {
-      writerId: resolved.writer?.id || null,
-      writerSource: resolved.source,
-      organizerError: resolved.error || null,
-      memoryAuto: this.data.memoryAuto !== false,
-      organizing: !!this.memoryRun,
-      lastSeq: mem.lastSeq,
-      latestId: mem.latestId,
-      compactedAt: mem.compactedAt,
-      askCount: entries.filter((e) => e.status === 'active' && e.ask === true).length,
-      entries,
-      text: mem.render({}),
-      logs: mem.logs(20),
-    };
-  }
-
-  /** 空间自己的事件里，哪些说明有新内容可以整理：聊天一轮结束、任务空间的回复写完、收到任务总结回传、子任务通过。 */
-  memoryTrigger(ev) {
-    if ((ev.type === 'message' || ev.type === 'message_done') && ev.message?.kind === 'import') {
-      return ev.message.status === 'writing' ? null : 'debounced';
-    }
-    if (ev.type === 'round_end' || (ev.type === 'message_done' && this.isTask && !ev.message?.streaming)
-      || (ev.type === 'message' && ev.message?.kind === 'task')) return 'debounced';
-    if (ev.type !== 'run') return null;
-    const key = this.approvedKey();
-    const fresh = key !== this.approvedSeen && key.split(',').some((k) => k && !this.approvedSeen.split(',').includes(k));
-    this.approvedSeen = key;
-    return fresh ? 'approved' : null;
-  }
-
   // ---------- 其他 ----------
   /**
    * 软件退出：先把眼下的状态存好，再结束这个空间里所有正在运行的 AI（聊天、任务、整理导入）。
@@ -1127,8 +769,7 @@ export class Space extends EventEmitter {
     this.chat.shutdown();
     if (this.run) { clearTimeout(this.run.timer); for (const c of this.run.controllers.values()) c.abort(); }
     this.importController?.abort();
-    this.clearMemoryTimer();
-    this.memoryController?.abort();
+    this.memoryService.abort();
     for (const c of this.handoffControllers) c.abort();
   }
 
@@ -1162,19 +803,11 @@ export class Space extends EventEmitter {
   }
 
   emitEvent(ev) {
-    if (ev.type === 'message' && ev.message) {
-      this.numberMessages(ev.message);
-      if (!ev.message.streaming) this.archiveMessage(ev.message);
-    } else if (ev.type === 'message_done' && ev.message) {
-      this.numberMessages(ev.message);
-      this.archiveMessage(ev.message, { overwrite: ev.message.kind === 'import' });
-    } else if (ev.type === 'snapshot') {
-      this.numberMessages();
-      this.archiveSnapshot();
-    }
+    if ((ev.type === 'message' || ev.type === 'message_done') && ev.message) this.numberMessages(ev.message);
+    else if (ev.type === 'snapshot') this.numberMessages();
+    this.memoryService.archiveEvent(ev); // 同步订阅者收到事件时已经可以读取原话
     if (this.deleted || this.closing) return;
     this.emit('event', ev);
-    if (ev.type === 'state' && ev.running) this.clearMemoryTimer({ resetPendingAt: false });
     if (this.pendingRoleSync && (ev.type === 'round_end' || (ev.type === 'run' && this.isTask && !this.run?.active))) {
       const { roleLibrary, lang } = this.pendingRoleSync;
       this.pendingRoleSync = null;
@@ -1182,15 +815,7 @@ export class Space extends EventEmitter {
     }
     if (ev.type === 'files_changed' && ev.changes?.length) syncBriefs(this.importHost, ev.changes); // 主题简报被改了
     if (ev.type === 'round_end' && !ev.failed && !ev.stopped) this.autoHandoff();
-    const trigger = this.memoryTrigger(ev);
-    if (trigger === 'approved') {
-      try {
-        const rec = recordApprovedResults(this.memory, this.run?.data.tasks || []);
-        if (rec.added.length) this.emitEvent({ type: 'memory_changed' });
-      } catch (e) { console.warn(tr('写入任务结果到记忆库失败：'), e.message); }
-    } else if (trigger === 'debounced' && this.memoryAutoEnabled) {
-      this.scheduleMemoryOrganize();
-    }
+    this.memoryService.onEvent(ev);
   }
 
   save() {
@@ -1219,8 +844,7 @@ export class Space extends EventEmitter {
       this.stop();
       this.importController?.abort();
       this.distillController?.abort();
-      this.clearMemoryTimer();
-      this.memoryController?.abort();
+      this.memoryService.abort();
       for (const c of this.handoffControllers) c.abort();
       this.run?.stopForRemoval();
       // 等发言、任务和导入的收尾写入结束，再删文件，避免后台把空间重新保存出来。

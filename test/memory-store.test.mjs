@@ -86,7 +86,7 @@ test('外部追加、同长度状态改写和文件删除在下次访问可见',
   const second = 1700000000;
   fs.utimesSync(stateFile, second, second + 0.0001);
   assert.equal(mem.lastSeq, 12);
-  fs.writeFileSync(stateFile, JSON.stringify({ lastSeq: 15, compactedAt: 0 }));
+  fs.writeFileSync(stateFile, JSON.stringify({ ...mem.state(), lastSeq: 15 }));
   fs.utimesSync(stateFile, second, second + 0.0007);
   assert.equal(mem.lastSeq, 15);
 
@@ -264,12 +264,37 @@ test('坏行和未写完的末行可跳过，序号、状态和日志重开后�
   mem.setLastSeq(8);
   mem.setLastSeq(3);
   mem.compact();
-  assert.deepEqual(JSON.parse(read(dir, 'state.json')), { lastSeq: 8, compactedAt: 2 });
+  assert.deepEqual(JSON.parse(read(dir, 'state.json')), { lastSeq: 8, compactedAt: 2, retrySeqs: [], lastRejected: [] });
   assert.equal(openMemory(dir).lastSeq, 8);
   mem.log({ at: 1 });
   mem.log({ at: 2 });
   assert.deepEqual(mem.logs(1), [{ at: 2 }]);
   assert.deepEqual(mem.logs(2), [{ at: 1 }, { at: 2 }]);
+});
+
+test('状态兼容旧文件和无效反馈；更新游标和压缩保留有界反馈及其他字段', (t) => {
+  const dir = tempDir(t), file = path.join(dir, 'state.json');
+  const previous = { lastSeq: 50, compactedAt: 0, other: 'keep' };
+  for (const fields of [{}, { retrySeqs: '7', lastRejected: {} }]) {
+    fs.writeFileSync(file, JSON.stringify({ ...previous, ...fields }));
+    assert.deepEqual(openMemory(dir).state(), { ...previous, retrySeqs: [], lastRejected: [] });
+  }
+  const seqs = Array.from({ length: 25 }, (_, i) => i + 1);
+  fs.writeFileSync(file, JSON.stringify({ ...previous, retrySeqs: ['2', -1, 0, 2.5, 1, ...seqs],
+    lastRejected: [null, ' ', 42, '一', '二', '三', '四', '五', '六'] }));
+  const mem = openMemory(dir);
+  const feedback = { retrySeqs: seqs.slice(0, 20), lastRejected: ['一', '二', '三', '四', '五'] };
+  assert.deepEqual(mem.state(), { ...previous, ...feedback });
+  mem.setLastSeq(55);
+  mem.setLastSeq(40);
+  mem.append([fact]);
+  mem.compact();
+  assert.deepEqual(JSON.parse(read(dir, 'state.json')), { ...previous, ...feedback, lastSeq: 55, compactedAt: 1 });
+  mem.setLastSeq(55, { retrySeqs: [3], lastRejected: ['中文'.repeat(120), 'abc'.repeat(200)] });
+  const saved = openMemory(dir).state();
+  assert.deepEqual(saved.retrySeqs, [3]);
+  assert.ok(saved.lastRejected.length > 0 && estimateTokens(saved.lastRejected.join('\n')) <= 101);
+  assert.throws(() => saved.retrySeqs.push(4), TypeError);
 });
 
 test('导入原话出处只接受字符串数组，缺少该字段的旧条目仍可读', (t) => {

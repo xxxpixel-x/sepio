@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { testInChinese as test } from './helpers.mjs';
-import { check, normalizeOps } from '../src/memory/rules.mjs';
+import { check, manualRecord, normalizeOps } from '../src/memory/rules.mjs';
+import { withLanguage } from '../src/i18n.mjs';
 
 const ctx = {
   messages: new Map([
@@ -27,8 +28,10 @@ test('拒绝无出处、虚构消息、任务和执行，以及缺失的必填�
     [{ source: tasks('T1/3') }, '出处里的执行 T1/3 不存在'],
     [{ type: 'draft' }, '未知的条目类型'], [{ text: ' \n ' }, '条目内容为空'],
     [{ type: 'result' }, '任务结果没有子任务编号'],
-    ...['decision', 'constraint', 'rejected'].map((type) => [{ type, reason: ' ' }, '没有写原因']),
   ]) assert.deepEqual(run(patch), { ok: false, reason });
+  for (const type of ['decision', 'constraint', 'rejected']) {
+    assert.deepEqual(run({ type, reason: ' ' }), { ok: false, reason: '没有写原因', recoverable: true });
+  }
   assert.equal(check(null, []).ok, false);
   assert.equal(run({ op: 'erase' }).ok, false);
 });
@@ -293,6 +296,7 @@ test('第四批规则：先找链头再比时间、resolve 范围与时间校验
     ...ctx, messages: new Map([[3, { kind: 'ai', ts: 20, changes: true }]]),
   });
   assert.equal(mixed.ok, false);
+  assert.equal(mixed.recoverable, true);
   assert.match(mixed.reason, /拆分/);
   // resolve 校验 scope 与时间
   const q = { id: 9, type: 'question', text: '用啥库？', scope: 'T1', at: 20, status: 'active', source: messages(2) };
@@ -308,4 +312,59 @@ test('第四批规则：先找链头再比时间、resolve 范围与时间校验
   assert.equal(check({ ...decision, source: messages(1) }, [retracted], ctx).ok, false);
   const freshCtx = { ...ctx, messages: new Map([...ctx.messages, [6, { kind: 'user', ts: 60, inBatch: true }]]) };
   assert.equal(check({ ...decision, source: messages(6) }, [retracted], freshCtx).ok, true);
+});
+
+test('人工编辑、采纳、驳回和回答允许省略原因；仅人工通道赋予强确认', () => {
+  const target = { id: 1, status: 'active', text: '登录用扫码', scope: 'T1', task: 'T1',
+    source: { messages: [6], lines: ['6/2'] }, topics: ['登录'], files: ['app.js'], related: [3] };
+  for (const [action, before, body, after] of [
+    ['edit', 'decision', { type: 'constraint', text: ' 登录用\r\n扫码 ' }, 'constraint'],
+    ['accept', 'proposal', {}, 'decision'],
+    ['reject', 'proposal', {}, 'rejected'],
+    ['answer', 'question', { text: '登录用扫码' }, 'decision'],
+    ['answer', 'question', { text: '登录用扫码', type: 'fact' }, 'fact'],
+  ]) {
+    const entry = { ...target, type: before };
+    const { ok, record } = manualRecord(action, entry, [entry], body, 99);
+    assert.equal(ok, true);
+    assert.deepEqual(record, { type: after, confirmedBy: 'user', ...(after !== 'fact' && { origin: 'user' }),
+      text: action === 'edit' ? '登录用 扫码' : target.text, at: 99, scope: 'T1', task: 'T1', source: target.source, topics: target.topics,
+      files: target.files, related: target.related, [action === 'edit' ? 'supersedes' : 'resolves']: [1] });
+    assert.notEqual(record.source.messages, target.source.messages);
+    assert.notEqual(record.topics, target.topics);
+  }
+  const conflict = { ...target, type: 'disagreement', proposed: { type: 'constraint', text: ' 扫码\n登录 ', reason: ' 企业内网 ' }, conflicts: [2, 3, 4] };
+  const entries = [conflict, { ...old, id: 2, status: 'retracted' }, { ...old, id: 3, scope: 'T2' }];
+  const { record } = manualRecord('accept', conflict, entries, {}, 100);
+  assert.deepEqual([record.type, record.text, record.reason, record.scope, record.resolves, record.supersedes],
+    ['constraint', '扫码 登录', '企业内网', 'T2', [1], [3]]);
+  assert.equal(manualRecord('accept', conflict, entries, { reason: '' }).record.reason, undefined);
+  assert.equal(manualRecord('edit', old, [old], { text: old.text }).record.reason, old.reason);
+  assert.equal(manualRecord('edit', old, [old], { text: old.text, reason: '' }).record.reason, undefined);
+});
+
+test('人工纠偏保留原状态码、文案、去重范围和撤回校验顺序', () => {
+  const perform = (action, target, body = {}, others = []) => manualRecord(action, target, [old, ...others], body, 1);
+  for (const [action, target, body, status, reason] of [
+    ['retract', -1, {}, 400, '条目编号不合法'],
+    ['unknown', 99, {}, 400, '不支持的记忆库操作'],
+    ['retract', 99, {}, 404, '条目 #99 不存在'],
+    ['retract', { ...old, status: 'retracted' }, {}, 409, '这条记忆已经撤回了'],
+    ['edit', { ...old, status: 'superseded' }, {}, 409, '这条记忆已失效或已处理，请刷新'],
+    ['edit', { ...old, type: 'result' }, {}, 400, '任务结果不支持直接编辑，如需作废请点撤回'],
+    ['edit', old, { type: 'result' }, 400, '不允许改为该条目类型'],
+    ['edit', old, {}, 400, '条目内容为空'],
+    ['accept', old, {}, 400, '只能采纳分歧或提议'],
+    ['reject', old, {}, 400, '只能驳回分歧或提议'],
+    ['answer', old, {}, 400, '只能回答问题类型的条目'],
+    ['answer', { ...old, type: 'question' }, {}, 400, '请填写回答内容'],
+  ]) assert.deepEqual(perform(action, target, body), { ok: false, status, reason });
+  assert.deepEqual(perform('retract', old), { ok: true, record: { retracts: [old.id] } });
+  const edit = { text: '扫码登录' }, dup = { ...old, id: 13, text: '扫码 登\n录' };
+  assert.deepEqual(perform('edit', old, edit, [dup]), { ok: false, status: 409, reason: '和 #13 重复' });
+  assert.equal(perform('edit', old, edit, [{ ...dup, scope: 'T1' }]).ok, true);
+  withLanguage('en', () => {
+    assert.deepEqual(perform('edit', old, edit, [dup]), { ok: false, status: 409, reason: 'Duplicates #13' });
+    assert.deepEqual(perform('accept', 99), { ok: false, status: 404, reason: 'Entry #99 does not exist' });
+  });
 });

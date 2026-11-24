@@ -15,6 +15,25 @@ const isText = (s) => typeof s === 'string';
 const optionalList = (items, valid) => items == null || (Array.isArray(items) && items.every(valid));
 const number = (v) => Number.isFinite(v) && v >= 0 ? v : 0;
 
+function organizerFeedback({ retrySeqs, lastRejected }) {
+  const seqs = Array.isArray(retrySeqs) ? [...new Set(retrySeqs.filter(validId))].slice(0, 20) : [];
+  const summaries = [];
+  let budget = 100;
+  for (const item of Array.isArray(lastRejected) ? lastRejected : []) {
+    if (!isText(item)) continue;
+    let line = '';
+    for (const ch of item.trim().replace(/\s+/gu, ' ')) {
+      const cost = unroundedTokens(ch);
+      if (cost > budget) break;
+      line += ch;
+      budget -= cost;
+    }
+    if (line) summaries.push(line);
+    if (summaries.length === 5 || budget < 1) break;
+  }
+  return { retrySeqs: seqs, lastRejected: summaries };
+}
+
 export const isRetractRecord = (r) => !!(r && typeof r === 'object' && !Array.isArray(r) && validId(r.id)
   && r.type == null && Array.isArray(r.retracts) && r.retracts.length > 0 && r.retracts.every(validId)
   && (r.seqAt == null || (Number.isSafeInteger(r.seqAt) && r.seqAt >= 0)));
@@ -371,18 +390,18 @@ export function openMemory(dir) {
   const entries = () => readAll().business;
   const active = () => entries().filter((e) => e.status === 'active');
   function parseState(raw) {
-    const initial = { lastSeq: 0, compactedAt: 0 };
+    const initial = { lastSeq: 0, compactedAt: 0, retrySeqs: [], lastRejected: [] };
     if (raw == null) return initial;
     try {
       const s = JSON.parse(raw);
       if (![s.lastSeq, s.compactedAt].every((n) => n === 0 || validId(n))) throw new Error(tr('记录格式不对'));
-      return s;
+      return { ...s, ...organizerFeedback(s) };
     } catch (e) { console.warn(tr('跳过无法读取的记录 {0}：{1}', ['state.json', e.message])); return initial; }
   }
   function state() {
     const stat = fileStat(stateFile);
     if (!stateSnapshot || !sameStat(stateSnapshot.stat, stat)) {
-      stateSnapshot = { stat, value: parseState(stat && read(stateFile)) };
+      stateSnapshot = { stat, value: deepFreeze(parseState(stat && read(stateFile))) };
     }
     return stateSnapshot.value;
   }
@@ -393,7 +412,7 @@ export function openMemory(dir) {
   }
   function writeState(value) {
     write('state.json', JSON.stringify(value));
-    stateSnapshot = { stat: fileStat(stateFile), value };
+    stateSnapshot = { stat: fileStat(stateFile), value: deepFreeze(value) };
   }
   function renderWithIds({ layer = 1, task, budget, query, ids = [], sinceId, mandatoryOnly = false } = {}, snapshot) {
     const snap = snapshot || readAll();
@@ -476,7 +495,7 @@ export function openMemory(dir) {
     return snapshot;
   }
   return {
-    dir, entries, active, render, renderWithIds,
+    dir, entries, active, render, renderWithIds, state,
     get latestId() { return readAll().maxId; },
     get: (id) => entries().find((e) => e.id === id),
     lines(ids) {
@@ -517,9 +536,14 @@ export function openMemory(dir) {
     },
     search: (text, { limit = 8, all = false } = {}) => ranked(all ? entries() : active(), text).slice(0, Math.max(0, limit)),
     get lastSeq() { return state().lastSeq; },
-    setLastSeq(n) {
+    setLastSeq(n, feedback) {
+      if (n !== 0 && !validId(n)) return;
       const s = state();
-      if (validId(n) && n > s.lastSeq) writeState({ ...s, lastSeq: n });
+      const lastSeq = Math.max(s.lastSeq, n);
+      // 只重试旧消息时游标不动，仍须在同一次写盘中消费旧的反馈。
+      const next = feedback && organizerFeedback(feedback);
+      const replaceFeedback = next && (s.retrySeqs.length || s.lastRejected.length || next.retrySeqs.length || next.lastRejected.length);
+      if (lastSeq !== s.lastSeq || replaceFeedback) writeState({ ...s, ...next, lastSeq });
     },
     get compactedAt() { return state().compactedAt; },
     compactableCount() {

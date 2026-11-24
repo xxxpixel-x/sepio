@@ -15,21 +15,30 @@ export const TYPES = {
 
 const types = Object.keys(TYPES);
 const operations = ['add', 'supersede', 'resolve', 'reject', 'disagree'];
+const manualActions = ['edit', 'accept', 'reject', 'answer', 'retract'];
+const USER_CONFIRMATION = 'user';
 const unique = (items) => [...new Set(items)];
 const list = (value) => Array.isArray(value) ? value : [];
-const clean = (s) => typeof s === 'string' ? s.trim().replace(/[\r\n]+/g, ' ') : '';
-const strings = (v) => unique(list(v).map(clean).filter(Boolean));
+const clean = (s, limit) => typeof s === 'string' ? s.trim().replace(/[\r\n]+/g, ' ').slice(0, limit) : '';
+const strings = (v) => unique(list(v).map((s) => clean(s)).filter(Boolean));
 export const normPath = (p) => clean(p).replace(/\\/g, '/').replace(/^\.\//, '');
 const paths = (v) => unique(list(v).map(normPath).filter(Boolean));
 const fail = (key, ...vars) => ({ ok: false, reason: tr(key, vars) });
+const recoverable = (key, ...vars) => ({ ...fail(key, ...vars), recoverable: true });
+const manualError = (status, key, ...vars) => ({ ...fail(key, ...vars), status });
 const live = (e) => !e.status || e.status === 'active';
 const number = (v) => Number.isFinite(v) && v >= 0 ? v : 0;
-const compactText = (s) => clean(s).replace(/\s/g, '');
+const compactText = (s, limit) => clean(s, limit).replace(/\s/g, '');
+function sameKey(a, b, fieldLimit, textLimit) {
+  return a.type === b.type && clean(a.scope, fieldLimit) === clean(b.scope, fieldLimit)
+    && clean(a.task, fieldLimit) === clean(b.task, fieldLimit)
+    && compactText(a.text, textLimit) === compactText(b.text, textLimit);
+}
 const isOpen = (type) => !!TYPES[type]?.open;
 const isDecisionGroup = (type) => !!TYPES[type]?.decisionGroup;
-const isUserProtected = (e) => e.confirmedBy === 'user' || e.origin === 'user' || ['constraint', 'preference'].includes(e.type);
+const isUserProtected = (e) => e.confirmedBy === USER_CONFIRMATION || e.origin === 'user' || ['constraint', 'preference'].includes(e.type);
 
-export const isUserMandatory = (e) => !!TYPES[e.type]?.firstLayer && (e.confirmedBy === 'user'
+export const isUserMandatory = (e) => !!TYPES[e.type]?.firstLayer && (e.confirmedBy === USER_CONFIRMATION
   || e.type === 'constraint' || e.type === 'preference' || ((e.type === 'decision' || e.type === 'rejected') && e.origin === 'user'));
 export const isWorkerMandatory = (e) => !e.scope && (isUserMandatory(e) || (e.type === 'decision' && !!e.source?.tasks?.includes('plan')));
 
@@ -167,13 +176,12 @@ function parseEntry(op, byId) {
   if (!op || typeof op !== 'object' || !operations.includes(op.op ?? 'add')) return fail('未知的整理操作');
   const type = ({ reject: 'rejected', disagree: 'disagreement' })[op.op] ?? op.type;
   if (!types.includes(type)) return fail('未知的条目类型');
-  const text = clean(op.text).slice(0, 300);
-  const reason = clean(op.reason).slice(0, 200);
+  const text = clean(op.text, 300);
+  const reason = clean(op.reason, 200);
   if (!text) return fail('条目内容为空');
-  if (TYPES[type].needsReason && !reason) return fail('没有写原因');
   const source = { messages: unique(list(op.source?.messages)), tasks: strings(op.source?.tasks), files: paths(op.source?.files) };
   if (op.source?.lines != null && !Array.isArray(op.source.lines)) return fail('导入原话出处必须是数组');
-  const lines = unique(list(op.source?.lines).map(clean));
+  const lines = unique(list(op.source?.lines).map((s) => clean(s)));
   if (lines.length) source.lines = lines;
   const task = clean(op.task);
   if (!source.messages.length && !lines.length && !source.tasks.length && !source.files.length) return fail('没有出处');
@@ -238,7 +246,7 @@ function linkTargets(op, entry, type, entries, byId, proof, notes) {
     if (prior) replaces.push(prior.id);
   }
 
-  let historical;
+  let historical, unanswered;
   const supersedes = [], conflicts = [];
   for (const id of unique(replaces)) {
     const target = byId.get(id);
@@ -251,23 +259,23 @@ function linkTargets(op, entry, type, entries, byId, proof, notes) {
     if (isOpen(current.type)) { resolves.push(current.id); continue; }
     if (!sameSubject({ ...entry, type }, current, entries)) return fail('看不出和 #{0} 是同一件事', current.id);
     if (entry.scope !== clean(current.scope)) return fail('适用范围不同');
-    if (current.reason && !entry.answers && type !== 'result') return fail('没有回应 #{0} 的原因', current.id);
+    if (current.reason && !entry.answers && type !== 'result') unanswered ??= current.id;
     const older = entry.at < current.at;
     if (older) {
       if (!historical || current.at > historical.at || (current.at === historical.at && current.id > historical.id)) historical = current;
-    } else if (current.confirmedBy === 'user' || (isUserProtected(current) && !proof.user)) {
+    } else if (current.confirmedBy === USER_CONFIRMATION || (isUserProtected(current) && !proof.user)) {
       conflicts.push(current.id);
     } else if (entry.type !== 'proposal') {
       supersedes.push(current.id);
     }
   }
-  if (historical && conflicts.length) return fail('同一条操作同时涉及历史记录和冲突目标，请拆分开');
   for (const id of unique(resolves)) {
     const target = byId.get(id);
     if (!target || !live(target) || !isOpen(target.type)) return fail('#{0} 不是有效的问题、提议或分歧', id);
     if (entry.scope !== clean(target.scope)) return fail('适用范围不同');
     if (entry.at > 0 && target.at > 0 && entry.at < target.at) return fail('原话早于 #{0}，不能用旧消息解决新条目', id);
   }
+  if (historical && conflicts.length) return recoverable('同一条操作同时涉及历史记录和冲突目标，请拆分开');
   if (historical) {
     entry.supersededBy = historical.id;
     notes.push(tr('原话更早，作为已被 #{0} 取代的历史写入', [historical.id]));
@@ -289,6 +297,7 @@ function linkTargets(op, entry, type, entries, byId, proof, notes) {
       else entry.resolves = unique(resolves);
     }
   }
+  if (unanswered) return (conflicts.length ? fail : recoverable)('没有回应 #{0} 的原因', unanswered);
 }
 
 export function check(op, entries = [], ctx) {
@@ -305,12 +314,10 @@ export function check(op, entries = [], ctx) {
     if (invalid) return invalid;
   }
   const invalid = linkTargets(op, entry, type, entries, byId, proof, notes);
-  if (invalid) return invalid;
-  const sameKey = (e) => e.type === entry.type && clean(e.scope) === entry.scope
-    && clean(e.task) === clean(entry.task) && compactText(e.text) === compactText(entry.text);
-  const duplicate = entries.find((e) => live(e) && !entry.supersedes?.includes(e.id) && sameKey(e));
+  if (invalid && !invalid.recoverable) return invalid;
+  const duplicate = entries.find((e) => live(e) && !entry.supersedes?.includes(e.id) && sameKey(e, entry));
   if (duplicate) return fail('和 #{0} 重复', duplicate.id);
-  const retracted = entries.findLast((e) => e.status === 'retracted' && sameKey(e));
+  const retracted = entries.findLast((e) => e.status === 'retracted' && sameKey(e, entry));
   if (retracted) {
     const seqAt = number(retracted.retractedSeqAt);
     const hasFreshUser = proof.freshUserSeqs.some((seq) => seq > seqAt);
@@ -318,7 +325,75 @@ export function check(op, entries = [], ctx) {
     const hasFreshAttempt = proof.taskAttemptTimes.some(({ ref, time }) => !oldTaskRefs.has(ref) && time > number(retracted.retractedAt));
     if (!hasFreshUser && !hasFreshAttempt) return fail('#{0} 已被你撤回，需要新的明确确认才会重新记录', retracted.id);
   }
+  // 先排除无效出处、目标、重复和撤回等硬拒绝，避免把同时缺字段的操作误送重试。
+  if (TYPES[type].needsReason && !entry.reason) return (entry.conflicts?.length ? fail : recoverable)('没有写原因');
+  if (invalid) return invalid;
   return { ok: true, entry, ...(notes.length ? { note: notes.join(tr('；')) } : {}) };
+}
+
+// target 可以是面板传来的编号，也可以是已读取的条目。撤回只校验，控制行由 store 写入。
+export function manualRecord(action, target, entries, body = {}, now = Date.now()) {
+  const id = typeof target === 'object' ? target?.id : target;
+  if (!Number.isSafeInteger(id) || id < 1) return manualError(400, '条目编号不合法');
+  if (!manualActions.includes(action)) return manualError(400, '不支持的记忆库操作');
+  if (typeof target === 'number') target = entries.find((e) => e.id === id);
+  if (!target) return manualError(404, '条目 #{0} 不存在', id);
+  if (action === 'retract' && target.status === 'retracted') return manualError(409, '这条记忆已经撤回了');
+  if (target.status !== 'active') return manualError(409, '这条记忆已失效或已处理，请刷新');
+  if (action === 'retract') return { ok: true, record: { retracts: [id] } };
+
+  const editable = (type) => types.includes(type) && type !== 'result';
+  const requestedType = (fallback) => body.type != null && body.type !== '' ? clean(body.type, 30) : fallback;
+  let type, text = clean(body.text, 300), reason = clean(body.reason, 200);
+  let scope = target.scope || '';
+  const links = action === 'edit' ? { supersedes: [id] } : { resolves: [id] };
+  switch (action) {
+    case 'edit':
+      if (target.type === 'result') return manualError(400, '任务结果不支持直接编辑，如需作废请点撤回');
+      type = requestedType(target.type);
+      if (!editable(type)) return manualError(400, '不允许改为该条目类型');
+      if (!text) return manualError(400, '条目内容为空');
+      if (body.reason === undefined) reason = clean(target.reason, 200);
+      break;
+    case 'accept': {
+      if (!['disagreement', 'proposal'].includes(target.type)) return manualError(400, '只能采纳分歧或提议');
+      type = 'decision';
+      let fallbackReason = target.reason;
+      if (target.type === 'disagreement') {
+        const proposed = target.proposed || {};
+        type = requestedType(editable(proposed.type) ? proposed.type : 'decision');
+        if (!editable(type)) return manualError(400, '不允许改为该条目类型');
+        text ||= clean(proposed.text, 300);
+        fallbackReason = proposed.reason || target.reason;
+        const conflicts = (target.conflicts || []).map((cid) => entries.find((e) => e.id === cid)).filter((e) => e?.status === 'active');
+        if (conflicts.length) links.supersedes = conflicts.map((e) => e.id);
+        scope = conflicts[0]?.scope ?? target.scope ?? '';
+        if (!text && !target.text) return manualError(400, '条目内容为空');
+      }
+      text ||= target.text;
+      if (body.reason === undefined) reason = clean(fallbackReason, 200);
+      break;
+    }
+    case 'reject':
+      if (!['disagreement', 'proposal'].includes(target.type)) return manualError(400, '只能驳回分歧或提议');
+      type = 'rejected';
+      text ||= clean(target.proposed?.text, 300) || target.text;
+      break;
+    case 'answer':
+      if (target.type !== 'question') return manualError(400, '只能回答问题类型的条目');
+      if (!text) return manualError(400, '请填写回答内容');
+      type = body.type === 'fact' ? 'fact' : 'decision';
+      break;
+  }
+  const record = {
+    source: structuredClone(target.source || {}), topics: [...(target.topics || [])], files: [...(target.files || [])],
+    related: [...(target.related || [])], ...(target.task ? { task: target.task } : {}),
+    type, ...(isDecisionGroup(type) ? { origin: 'user' } : {}), confirmedBy: USER_CONFIRMATION,
+    text, ...(reason ? { reason } : {}), scope, ...links, at: now,
+  };
+  const duplicate = entries.find((e) => e.status === 'active' && e.id !== id && !links.supersedes?.includes(e.id)
+    && sameKey(e, record, 100, 300));
+  return duplicate ? manualError(409, '和 #{0} 重复', duplicate.id) : { ok: true, record };
 }
 
 export function normalizeOrganizerResult(raw) {

@@ -7,6 +7,7 @@ import { Space } from '../src/space.mjs';
 import { Store } from '../src/store.mjs';
 import { createSettings } from '../src/settings.mjs';
 import { createRegistry } from '../src/engines/index.mjs';
+import { withLanguage } from '../src/i18n.mjs';
 import { startServer } from '../src/app-server.mjs';
 import { replaySpace, taskSnapshotAt } from '../scripts/replay-memory.mjs';
 
@@ -18,6 +19,25 @@ Space.memoryMinChars = 0;
 
 const isOrganize = (opts) => opts.system.includes('记忆库的整理者');
 const idle = (space) => until(() => !!space.memoryRun, (busy) => !busy, { message: '记忆库一直在整理' });
+
+function controlledClock(t) {
+  const previous = Space.clock;
+  t.after(() => { Space.clock = previous; });
+  let now = 1000, nextId = 1;
+  const timers = new Map();
+  Space.clock = {
+    now: () => now,
+    setTimeout(fn, ms) { const id = nextId++; timers.set(id, { fn, at: now + ms }); return id; },
+    clearTimeout: (id) => timers.delete(id),
+  };
+  function advance(ms) {
+    now += ms;
+    for (const [id, item] of [...timers]) {
+      if (item.at <= now) { timers.delete(id); item.fn(); }
+    }
+  }
+  return { timers, advance, delays: () => [...timers.values()].map((item) => item.at - now) };
+}
 
 test('新消息按顺序编号，编号不复用', async (t) => {
   const space = makeSpace(tempDir(t), { access: 'read' });
@@ -247,29 +267,13 @@ test('第四批接线：写完即归档、可控时钟防抖节流、空间开�
   const prevDebounce = Space.memoryDebounceMs;
   const prevMinUsers = Space.memoryMinUserMessages;
   const prevMinChars = Space.memoryMinChars;
-  const prevClock = Space.clock;
   t.after(() => {
     Space.memoryDebounceMs = prevDebounce;
     Space.memoryMinUserMessages = prevMinUsers;
     Space.memoryMinChars = prevMinChars;
-    Space.clock = prevClock;
   });
 
-  // 可控假时钟
-  let now = 1000;
-  let nextTimerId = 1;
-  const timers = new Map();
-  Space.clock = {
-    now: () => now,
-    setTimeout: (fn, ms) => { const id = nextTimerId++; timers.set(id, { fn, at: now + ms }); return id; },
-    clearTimeout: (id) => { timers.delete(id); },
-  };
-  const advance = (ms) => {
-    now += ms;
-    for (const [id, item] of [...timers]) {
-      if (item.at <= now) { timers.delete(id); item.fn(); }
-    }
-  };
+  const { timers, advance } = controlledClock(t);
   Space.memoryDebounceMs = 60_000;
   Space.memoryMinUserMessages = 2;
   Space.memoryMinChars = 3000;
@@ -344,6 +348,150 @@ test('第四批接线：写完即归档、可控时钟防抖节流、空间开�
   assert.equal(timers.size, 0, 'shutdown 必须清掉定时器');
 });
 
+test('连续失败按指数退避至 30 分钟，积压、提要、交接和立即触发都须等待；成功后重置通知', async (t) => {
+  const space = makeSpace(tempDir(t));
+  const clock = controlledClock(t);
+  const prevDebounce = Space.memoryDebounceMs, prevMaxWait = Space.memoryMaxWaitMs;
+  t.after(() => { Space.memoryDebounceMs = prevDebounce; Space.memoryMaxWaitMs = prevMaxWait; });
+  t.after(() => settleSpace(space));
+  const minute = 60_000;
+  Space.memoryDebounceMs = minute;
+  Space.memoryMaxWaitMs = 17;
+  t.mock.method(console, 'warn', () => {});
+  const notices = [];
+  space.on('event', (ev) => { if (ev.type === 'notice') notices.push(ev); });
+  let calls = 0, outcome = 'fail';
+  space.registry.runTurn = () => {
+    calls++;
+    if (outcome === 'success') return { text: '{"ops":[]}' };
+    if (outcome === 'abort') throw Object.assign(new Error('取消'), { aborted: true });
+    if (calls % 2) throw new Error('离线 ' + calls);
+    return { text: 'bad JSON' };
+  };
+
+  space.data.messages.push(...Array.from({ length: 40 }, (_, i) => ({ seq: i + 1, kind: 'user', text: '待整理', ts: i + 1 })));
+  space.scheduleMemoryOrganize();
+  await space.memoryRun;
+  for (const minutes of [2, 4, 8, 16, 30]) {
+    const delay = minutes * minute, before = calls;
+    assert.deepEqual(clock.delays(), [delay]);
+    clock.advance(delay - 1);
+    if (before === 1) {
+      assert.equal(space.memoryBacklog().hitsBatchCap, true);
+      space.emitEvent({ type: 'round_end' });
+    } else if (before === 2) {
+      space.data.messages.splice(1);
+      space.rollover(1);
+      assert.equal(space.memoryBacklog().needsRecap, true);
+      space.scheduleMemoryOrganize();
+    } else if (before === 3) {
+      space.data.recap.uptoSeq = 1;
+      space.pendingHandoffNotes.push({ anchorSeq: 1, memberName: 'Alice', summary: '交接' });
+      assert.equal(space.memoryBacklog().hasHandoffs, true);
+      space.scheduleMemoryOrganize();
+    } else if (before === 4) {
+      space.pendingHandoffNotes.length = 0;
+      space.scheduleMemoryOrganize({ immediate: true });
+    } else {
+      space.organizeMemory();
+    }
+    assert.equal(space.memoryRun, null);
+    assert.deepEqual(clock.delays(), [1]);
+    assert.equal(notices.length, before < 3 ? 0 : 1);
+    clock.advance(1);
+    await space.memoryRun;
+    assert.equal(calls, before + 1);
+  }
+  assert.deepEqual(notices, [{ type: 'notice', level: 'error', text: '整理连续失败：离线 3' }]);
+  assert.deepEqual(clock.delays(), [30 * minute]);
+  outcome = 'success';
+  await space.organizeMemory({ manual: true });
+  assert.equal(calls, 7);
+  assert.equal(space.memory.lastSeq, 1);
+  assert.deepEqual(clock.delays(), []);
+
+  // 恢复后回到普通防抖；取消既不计一次失败，也不打断已有的失败计数。
+  outcome = 'fail';
+  space.data.messages.push({ seq: 41, kind: 'user', text: '后续', ts: 41 });
+  space.scheduleMemoryOrganize();
+  assert.deepEqual(clock.delays(), [17]);
+  clock.advance(17);
+  await space.memoryRun;
+  outcome = 'abort';
+  await space.organizeMemory({ manual: true });
+  space.scheduleMemoryOrganize({ immediate: true });
+  assert.deepEqual(clock.delays(), [2 * minute]);
+  outcome = 'fail';
+  clock.advance(2 * minute);
+  await space.memoryRun;
+  assert.equal(notices.length, 1);
+  assert.deepEqual(clock.delays(), [4 * minute]);
+  await withLanguage('en', () => space.organizeMemory({ manual: true }));
+  assert.deepEqual(notices[1], { type: 'notice', level: 'error', text: 'Memory organization failed repeatedly: 离线 11' });
+  space.shutdown();
+  assert.deepEqual(clock.delays(), []);
+});
+
+test('整理期间排队的自动请求服从退避，排队的手动请求仍可立即整理', async (t) => {
+  const space = makeSpace(tempDir(t));
+  const clock = controlledClock(t);
+  const prevDebounce = Space.memoryDebounceMs;
+  t.after(() => { Space.memoryDebounceMs = prevDebounce; });
+  t.after(() => settleSpace(space));
+  Space.memoryDebounceMs = 1000;
+  space.data.messages.push({ seq: 1, kind: 'user', text: '需要整理', ts: 1 });
+  let calls = 0;
+  space.registry.runTurn = () => ({ text: ++calls < 3 ? 'invalid' : '[]' });
+  const first = space.organizeMemory();
+  assert.equal(space.organizeMemory(), first);
+  await first;
+  assert.equal(calls, 1);
+  assert.deepEqual(clock.delays(), [2000]);
+  const second = space.organizeMemory({ manual: true });
+  space.scheduleMemoryOrganize({ immediate: true });
+  assert.equal(space.organizeMemory({ manual: true }), second);
+  await second;
+  await space.memoryRun;
+  assert.equal(calls, 3);
+  assert.equal(space.memory.lastSeq, 1);
+  assert.deepEqual(clock.delays(), []);
+});
+
+test('重启时只有被拒消息也排入防抖，补齐原因后保留其用户出处', async (t) => {
+  const root = tempDir(t), dataDir = path.join(root, 'data');
+  const space = makeSpace(root);
+  const clock = controlledClock(t);
+  const prevDebounce = Space.memoryDebounceMs, prevChars = Space.memoryMinChars;
+  t.after(() => { Space.memoryDebounceMs = prevDebounce; Space.memoryMinChars = prevChars; });
+  Space.memoryDebounceMs = 1000;
+  Space.memoryMinChars = 3000;
+  const ops = [
+    { type: 'constraint', text: '必须能离线使用', source: { messages: [1] } },
+    { type: 'fact', text: '已经支持离线', source: { messages: [2] } },
+  ];
+  space.data.messages.push({ seq: 1, kind: 'user', ts: 10, text: ops[0].text }, { seq: 2, kind: 'ai', ts: 20, text: ops[1].text });
+  space.registry.runTurn = () => ({ text: JSON.stringify(ops) });
+  await space.organizeMemory({ manual: true });
+  assert.deepEqual(space.memory.state().retrySeqs, [1]);
+  space.shutdown();
+
+  const [saved] = space.store.loadAll();
+  const reopened = new Space(saved, { registry: space.registry, store: space.store, dataDir });
+  t.after(() => settleSpace(reopened));
+  reopened.registry.runTurn = (_engine, opts) => {
+    assert.match(opts.prompt, /上次被拒的操作[\s\S]*没有写原因/);
+    assert.deepEqual([...opts.prompt.matchAll(/^<消息 (\d+) /gm)].map((m) => m[1]), ['1']);
+    return { text: JSON.stringify([{ ...ops[0], reason: '使用现场没有网络' }]) };
+  };
+  clock.advance(999);
+  assert.equal(reopened.memoryRun, null);
+  clock.advance(1);
+  await reopened.memoryRun;
+  assert.deepEqual([reopened.memory.get(1).type, reopened.memory.get(1).origin], ['constraint', 'user']);
+  assert.deepEqual(reopened.memory.state(), { lastSeq: 2, compactedAt: 0, retrySeqs: [], lastRejected: [] });
+  assert.deepEqual(clock.delays(), []);
+});
+
 test('第四批人工纠偏：采纳分歧原子写入、编辑改理由、问答与并发 409、白名单防伪造、离线时序回放', async (t) => {
   const space = makeSpace(tempDir(t), { access: 'read' });
   t.after(() => settleSpace(space));
@@ -399,6 +547,7 @@ test('第四批人工纠偏：采纳分歧原子写入、编辑改理由、问�
   // 5. 撤回已取代链顶层条目，返回 hadSupersedes=true，重复撤回返回 409
   const ret = space.applyMemoryAction(edited.entry.id, { action: 'retract' });
   assert.equal(ret.hadSupersedes, true);
+  assert.equal(ret.control.seqAt, 1);
   assert.throws(() => space.applyMemoryAction(edited.entry.id, { action: 'retract' }), (e) => e.status === 409);
   assert.ok(events.includes('memory_changed'));
 
