@@ -22,7 +22,7 @@ import { distillSystem, distillPrompt } from './task-prompts.mjs';
 import { normalizeAllowed } from './approvals.mjs';
 import { normalizeMembers } from './members.mjs';
 import { openMemory } from './memory/store.mjs';
-import { organize, recordPlanDecisions, recordApprovedResults, messageView, isArchivableMessage } from './memory/organize.mjs';
+import { organize, recordPlanDecisions, recordApprovedResults, archivableView, pendingMessageViews } from './memory/organize.mjs';
 
 import { handoffSystem, handoffPrompt, budgetFor, contextWindowFor } from './context.mjs';
 
@@ -635,16 +635,20 @@ export class Space extends EventEmitter {
   }
 
   archiveMessage(msg, { overwrite = false } = {}) {
-    if (!msg || !Number.isInteger(msg.seq) || !isArchivableMessage(msg)) return;
-    try { this.memory.archive([messageView(msg)], { overwrite }); } catch (e) { console.warn(tr('归档消息失败：'), e.message); }
+    if (!Number.isInteger(msg?.seq)) return;
+    const view = archivableView(msg);
+    if (!view) return;
+    try { this.memory.archive([view], { overwrite }); } catch (e) { console.warn(tr('归档消息失败：'), e.message); }
   }
 
   archiveSnapshot() {
     const toWrite = [], toOverwrite = [];
     for (const m of this.data.messages) {
-      if (!Number.isInteger(m.seq) || !isArchivableMessage(m)) continue;
-      if (m.kind === 'import') toOverwrite.push(messageView(m));
-      else toWrite.push(messageView(m));
+      if (!Number.isInteger(m.seq)) continue;
+      const view = archivableView(m);
+      if (!view) continue;
+      if (m.kind === 'import') toOverwrite.push(view);
+      else toWrite.push(view);
     }
     try {
       if (toWrite.length) this.memory.archive(toWrite);
@@ -811,18 +815,17 @@ export class Space extends EventEmitter {
   }
 
   memoryBacklog() {
-    const msgs = this.memoryHost.messages(this.memory.lastSeq).filter(isArchivableMessage);
-    let userCount = 0, chars = 0;
-    for (const m of msgs) {
-      if (m.kind === 'user') userCount++;
-      const view = messageView(m);
+    let count = 0, userCount = 0, chars = 0;
+    for (const view of pendingMessageViews(this.memoryHost.messages(this.memory.lastSeq))) {
+      count++;
+      if (view.kind === 'user') userCount++;
       chars += view.text.length + view.changes.join(' ').length;
     }
     const needsRecap = this.data.recapTargetSeq > (this.data.recap?.uptoSeq || 0);
     const hasHandoffs = this.pendingHandoffNotes.length > 0;
-    const meetsThreshold = userCount >= Space.memoryMinUserMessages || chars >= Space.memoryMinChars || msgs.length >= 40;
-    const hitsBatchCap = msgs.length >= 40 || chars >= 30000;
-    return { count: msgs.length, userCount, chars, needsRecap, hasHandoffs, meetsThreshold, hitsBatchCap };
+    const meetsThreshold = userCount >= Space.memoryMinUserMessages || chars >= Space.memoryMinChars || count >= 40;
+    const hitsBatchCap = count >= 40 || chars >= 30000;
+    return { count, userCount, chars, needsRecap, hasHandoffs, meetsThreshold, hitsBatchCap };
   }
 
   clearMemoryTimer({ resetPendingAt = true } = {}) {
@@ -1100,6 +1103,9 @@ export class Space extends EventEmitter {
 
   /** 空间自己的事件里，哪些说明有新内容可以整理：聊天一轮结束、任务空间的回复写完、收到任务总结回传、子任务通过。 */
   memoryTrigger(ev) {
+    if ((ev.type === 'message' || ev.type === 'message_done') && ev.message?.kind === 'import') {
+      return ev.message.status === 'writing' ? null : 'debounced';
+    }
     if (ev.type === 'round_end' || (ev.type === 'message_done' && this.isTask && !ev.message?.streaming)
       || (ev.type === 'message' && ev.message?.kind === 'task')) return 'debounced';
     if (ev.type !== 'run') return null;
@@ -1161,7 +1167,7 @@ export class Space extends EventEmitter {
       if (!ev.message.streaming) this.archiveMessage(ev.message);
     } else if (ev.type === 'message_done' && ev.message) {
       this.numberMessages(ev.message);
-      this.archiveMessage(ev.message);
+      this.archiveMessage(ev.message, { overwrite: ev.message.kind === 'import' });
     } else if (ev.type === 'snapshot') {
       this.numberMessages();
       this.archiveSnapshot();

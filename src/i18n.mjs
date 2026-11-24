@@ -205,6 +205,11 @@ export const en = {
   '记录格式不对': 'Invalid record format',
   '没有出处': 'Missing source',
   '出处里的消息 {0} 不存在': 'Source message {0} does not exist',
+  '导入原话出处必须是数组': 'Imported line references must be an array',
+  '导入原话编号不合法：{0}': 'Invalid imported line reference: {0}',
+  '出处里的消息 {0} 不是导入对话': 'Source message {0} is not an imported conversation',
+  '出处里的导入原话 {0} 不存在': 'Imported source line {0} does not exist',
+  '导入原话 {0}': 'imported lines {0}',
   '出处里的任务 {0} 不存在': 'Source task {0} does not exist',
   '出处里的执行 {0} 不存在': 'Source attempt {0} does not exist',
   '未知的整理操作': 'Unknown organizer operation',
@@ -235,7 +240,12 @@ export const en = {
   '你定的 #{0} 只有你能改，记成分歧': 'Only you can change your entry #{0}. Recorded a disagreement',
   '转成提议后不能解决其他条目': 'A downgraded proposal cannot resolve another entry',
   '和 #{0} 重复': 'Duplicates #{0}',
-  '【{0}】{1}': '[{0}] {1}',
+  '【{0}·{1}】': '[{0}·{1}] ',
+  '前段摘要（仅供背景参考）\n{0}': 'Summary of the earlier conversation (background only)\n{0}',
+  '主题简报（仅供背景参考）\n{0}': 'Topic brief (background only)\n{0}',
+  '带序号的导入原话': 'Numbered original lines',
+  '（前面省略了 {0} 句）': '(Earlier lines omitted: {0})',
+  '（省略了 {0} 句原话）': '(Original lines omitted: {0})',
   '{0}，{1}': '{0}, {1}',
   '{0} {1}：{2}': '{0} {1}: {2}',
   '，改了 {0}': ', changed {0}',
@@ -281,6 +291,7 @@ export const en = {
 Keep one point per entry and avoid duplicates. Record explicit requests from members to remember something. Distinguish speakers, including in imported conversations. Only the user's own words or agreement establish a user decision, constraint (a binding rule), or preference. A decision proposed by an AI, unopposed and actually implemented, has origin "default". Cite an approved task, a successful attempt, or an AI message with changes. Other suggestions are proposals. A fact describes verified project state. Unverified AI claims do not qualify. A question is unresolved, a disagreement records a conflict, and rejected records an option the user declined or a task found unworkable. Give the reason for every decision, constraint and rejection. Approved task results are recorded automatically.
 When you see a rejected-then-approved task revision or reusable engineering lessons, environment quirks, troubleshooting steps, or verification commands in a report's findings, distill them into concise entries tagged with files and topics (as a verified fact or an attempt-scoped rejected entry).
 For technical concepts or module names, include both Chinese and English keywords in topics, with no more than six keywords in total.
+When citing an imported utterance, include its message and original line number in source.lines (e.g. ["12/42"]). Summaries and topic briefs provide background only.
 Use add, supersede, resolve, reject, or disagree. Cite only supplied message numbers, task IDs (T1/2 means attempt 2), and evidenced files in source. Supply topics, files, related IDs, and scope where applicable. A supersede operation needs target, the same subject and scope, and answers addressing the old reason. Compare original message times for imports. If the code differs from a user decision, keep the decision and record both a verified fact about the code and a disagreement with ask set to true. Ask the user when uncertain. Resolve only open questions, proposals and disagreements. A rejection may target a proposal.
 Example: {"ops":[{"op":"supersede","target":12,"type":"decision","text":"Use SMS for login","reason":"Most users have no email","origin":"user","source":{"messages":[128]},"answers":"SMS reaches people without email","scope":"","topics":["login"],"files":[],"related":[12]}]}`,
   'memory.organizePrompt': `## Existing memory (apply corrections in order)
@@ -1047,6 +1058,7 @@ export const zh = {
 一条只说一件事，不要重复已有条目。成员说「这条记一下」的要整理进来。分清是谁说的，包括导入对话里的发言。用户说的或同意过的才是用户定的决定（decision，origin 为 user）、约束（constraint，必须遵守的规则）或偏好（preference）。AI 提出、没人反对、已经照做的决定才是 default，出处写实际照做的任务、成功的执行或带改动的 AI 消息。其余建议记 proposal（提议）。fact 是验证过的项目事实，AI 没验证过的说法不算。question 是未解决的问题，disagreement 是分歧，rejected 是用户否掉或任务试过走不通的做法。决定、约束、否决过都要写 reason。验收通过的任务结果 result 由程序写。
 看到子任务「打回→重做通过」的对照，或报告「发现了什么」里有可跨子任务复用的工程经验、环境限制、避坑步骤或验证命令时，优先提炼成带 files 和 topics 标注的精炼条目（fact 或 origin 为 attempt 的 rejected）。
 涉及技术概念或模块名时，topics 同时写对应的中英文关键词（总数不超过 6 个）。
+引用导入原话时，在 source.lines 中写消息编号和原始句号（如 ["12/42"]）。摘要和主题简报仅供背景参考。
 操作用 add、supersede、resolve、reject、disagree。source 必填，只能引用给你的消息编号、任务编号（T1/2 表示第 2 次执行）和有证据的文件。按需写 topics、files、related 编号和 scope。取代要写 target，必须是同一件事、同一适用范围，answers 要回应旧原因。补导按原对话时间算先后。你定的决定和代码做法不一样时，保留决定，另记一条 fact 说明代码现在什么样，再记一条 disagreement，ask 为 true。分不清时问用户一句。resolve 只解决有效的问题、提议、分歧。reject 可以用 target 否掉提议。
 示例：{"ops":[{"op":"supersede","target":12,"type":"decision","text":"登录用短信验证码","reason":"目标用户多数没有邮箱","origin":"user","source":{"messages":[128]},"answers":"没有邮箱的用户也能收到短信","scope":"","topics":["登录"],"files":[],"related":[12]}]}`,
   'memory.organizePrompt': `## 现有记忆（按顺序应用更正）

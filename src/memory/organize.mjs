@@ -12,43 +12,85 @@ const firstLine = (text) => (text || '').trim().split(/\r?\n/, 1)[0].slice(0, 12
 const clipBlock = (text, max = 450) => {
   const s = String(text || '').trim().replace(/\r\n/g, '\n');
   if (s.length <= max) return s;
-  return s.slice(0, max - 1) + '…';
+  return s.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…';
 };
 const paths = (changes) => [...new Set((changes || []).map((c) => normPath(typeof c === 'string' ? c : c?.path)).filter(Boolean))];
+
+function importText(m) {
+  const entries = m.entries || [];
+  const topic = m.mode === 'topic';
+  let background = '';
+  if (topic && m.briefText?.trim()) background = tr('主题简报（仅供背景参考）\n{0}', [clipBlock(m.briefText, 1500)]);
+  if (m.mode === 'summary' && m.summary?.trim()) background = tr('前段摘要（仅供背景参考）\n{0}', [clipBlock(m.summary, 1500)]);
+  if (!entries.length) return background;
+  const prefix = background ? background + '\n' + tr('带序号的导入原话') + '\n' : '';
+  const budget = 4000 - prefix.length;
+  const omitted = (n) => topic ? tr('（省略了 {0} 句原话）', [n]) : tr('（前面省略了 {0} 句）', [n]);
+  const selected = new Map();
+  let used = 0;
+  function takeRecent(limit, usersOnly = false) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (usersOnly && e.role !== 'user') continue;
+      const speaker = e.role === 'user' ? tr('我') : e.name || m.name || e.role;
+      const date = Number.isFinite(e.ts) && e.ts > 0 && time(e.ts);
+      const name = date ? tr('{0}，{1}', [speaker, date]) : speaker;
+      const label = tr('【{0}·{1}】', [i + 1, name]);
+      const text = e.text || '';
+      const priorLength = selected.get(i)?.length || 0;
+      const newline = selected.size && !priorLength ? 1 : 0;
+      const missing = entries.length - selected.size - (priorLength ? 0 : 1);
+      const notice = missing ? omitted(missing).length + 1 : 0;
+      const room = limit - used + priorLength - newline - notice - label.length;
+      const truncated = text.length > room;
+      const body = truncated ? text.slice(text.length - room + 1).replace(/^[\uDC00-\uDFFF]/u, '') : text;
+      if (truncated && !body) break;
+      const line = label + (truncated ? '…' : '') + body;
+      selected.set(i, line);
+      used += newline + line.length - priorLength;
+      if (truncated) break;
+    }
+  }
+  // 主题简报先给最近的用户原话留出一半，余量补最近的对话，最终仍按原顺序展示。
+  if (topic) takeRecent(Math.floor(budget / 2), true);
+  takeRecent(budget);
+  const lines = [...selected].sort(([a], [b]) => a - b).map(([, line]) => line);
+  if (lines.length < entries.length) lines.unshift(omitted(entries.length - lines.length));
+  return prefix + lines.join('\n');
+}
 
 export function messageView(m) {
   const view = { seq: m.seq, kind: m.kind, name: m.kind === 'user' ? tr('我') : m.name || m.kind,
     ts: m.ts, text: m.text || '', changes: paths(m.changes), activities: !!m.activities?.length };
   if (m.kind === 'import') {
-    const lines = [];
-    let length = 0;
-    for (const e of m.entries || []) {
-      const speaker = e.role === 'user' ? tr('我') : e.name || m.name || e.role;
-      const name = e.ts ? tr('{0}，{1}', [speaker, time(e.ts)]) : speaker;
-      const line = tr('【{0}】{1}', [name, e.text || '']);
-      lines.push(line);
-      length += line.length + 1;
-      if (length >= 4000) break;
-    }
-    view.text = lines.join('\n').slice(0, 4000);
+    view.text = importText(m);
     view.originalTs = m.lastTs;
   }
   return view;
 }
 
-export function isArchivableMessage(m) {
-  if (!m || !kinds.includes(m.kind) || m.passed || m.streaming) return false;
+const writingImport = (m) => m.kind === 'import' && m.status === 'writing';
+
+export function archivableView(m) {
+  if (!m || !kinds.includes(m.kind) || m.passed || m.streaming || writingImport(m)) return null;
   const view = messageView(m);
-  return !!(view.text.trim() || view.changes.length);
+  return view.text.trim() || view.changes.length ? view : null;
+}
+
+export const isArchivableMessage = (m) => !!archivableView(m);
+
+export function* pendingMessageViews(messages) {
+  for (const m of messages) {
+    if (writingImport(m)) break;
+    const view = archivableView(m);
+    if (view) yield view;
+  }
 }
 
 function batchOf(messages, limit) {
   const batch = [];
   let size = 0;
-  for (const m of messages) {
-    if (!kinds.includes(m.kind) || m.passed || m.streaming) continue;
-    const view = messageView(m);
-    if (!view.text.trim() && !view.changes.length) continue;
+  for (const view of pendingMessageViews(messages)) {
     const chars = view.text.length + view.changes.join(' ').length;
     if (batch.length && (batch.length >= (limit.messages ?? 40) || size + chars > (limit.chars ?? 30000))) return { batch, more: true };
     size += chars;
@@ -80,6 +122,7 @@ function context(messages, tasks, { batchSeqs = null, handoffs = [] } = {}) {
   return {
     messages: new Map(messages.map((m) => [m.seq, {
       seq: m.seq, kind: m.kind, ts: m.ts, originalTs: m.lastTs,
+      ...(m.kind === 'import' && { entries: (m.entries || []).map(({ role, ts }) => ({ role, ts })) }),
       changes: !!m.changes?.length, activities: !!m.activities?.length,
       inBatch: batchSeqs ? batchSeqs.has(m.seq) : true,
     }])),
@@ -240,7 +283,8 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
   const record = { at: started, writerId: writer.id, fromSeq: since, toSeq: batch.at(-1)?.seq ?? since,
     added: [], rejected: [], notes: [] };
   if (more) record.more = true;
-  memory.archive(batch);
+  memory.archive(batch.filter((m) => m.kind !== 'import'));
+  memory.archive(batch.filter((m) => m.kind === 'import'), { overwrite: true });
   // 任务验收独立于整理成员；即使这次调用失败，结果也已经落盘。
   recordApprovedResults(memory, frozenTasks, ctx, record);
   if (!batch.length && !recapMessages.length && !handoffs.length) {

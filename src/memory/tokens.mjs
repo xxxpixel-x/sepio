@@ -7,6 +7,14 @@ export function unroundedTokens(text) {
 
 export const estimateTokens = (text) => Math.ceil(unroundedTokens(text));
 
+export const STOP_WORDS = new Set([
+  ...'使用 不用 改用 采用 支持 需要 可以 不能 不要 项目 文件 代码 方式 默认 问题 方案 目前 现在 已经 一个 这个 进行 处理 设置 配置 项目文件 项目代码 配置文件'.split(' '),
+  ...'the and for with not from that this are was were have has had will can should must only when into over also more same before after always never to in on of is it by as at or be no do if we an'.split(' '),
+  ...'use using used project file files code default support need needs way issue plan'.split(' '),
+  // 相邻泛词之间也会切出双字，如「项目文件」中的「目文」。
+  ...tokenize('使用项目文件 项目代码 配置文件'),
+]);
+
 export function tokenize(text) {
   const segments = String(text ?? '').normalize('NFKC').toLowerCase()
     .split(/(\p{Script=Han}+|\p{Script=Hiragana}+|[\p{Script=Katakana}\u30fc]+|\p{Script=Hangul}+|\p{Script=Thai}+)/u);

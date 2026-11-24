@@ -4,7 +4,7 @@ import { testInChinese as test, tempDir } from './helpers.mjs';
 import { createRegistry } from '../src/engines/index.mjs';
 import { withLanguage } from '../src/i18n.mjs';
 import { openMemory } from '../src/memory/store.mjs';
-import { organize, existingMemory, recordPlanDecisions } from '../src/memory/organize.mjs';
+import { organize, existingMemory, isArchivableMessage, messageView, recordPlanDecisions } from '../src/memory/organize.mjs';
 
 const writer = { id: 'writer', name: '小林', engine: 'codex' };
 const message = (seq, kind, text, extra = {}) => ({ seq, kind, text, name: kind === 'user' ? '我' : '小夏', ts: seq * 1000, ...extra });
@@ -143,7 +143,8 @@ test('按字符分批，保留超长的第一条；导入原话、改动和工�
   const first = await run({ limit: { chars: 1 } });
   assert.equal(first.more, true);
   assert.equal(first.toSeq, 4);
-  assert.match(calls[0].prompt, /<消息 4 来自="小夏" 类型="import" 时间="[^"]+" 原对话时间="[^"]+">\n【我】我的说明\n【小林】/);
+  assert.match(calls[0].prompt, /<消息 4 来自="小夏" 类型="import" 时间="[^"]+" 原对话时间="[^"]+">\n（前面省略了 1 句）\n【2·小林】…/);
+  assert.doesNotMatch(calls[0].prompt, /我的说明/);
   assert.match(memory.readMessage(4), /^# 消息 4 · 小夏 · /);
   assert.equal(memory.readMessage(4).replace(/^[^\n]*\n\n/, '').trimEnd().length, 4000);
   assert.equal(memory.readMessage(2), null);
@@ -154,18 +155,101 @@ test('按字符分批，保留超长的第一条；导入原话、改动和工�
   assert.equal(memory.readMessage(7), null);
 });
 
+test('长导入从尾部取原话，摘要和省略提示共用预算，归档和引用沿用原编号', async (t) => {
+  const ts = new Date(2026, 10, 2, 14, 10).getTime();
+  const entries = Array.from({ length: 42 }, (_, i) => ({ role: 'ai', text: '讨论记录' + i + '。'.repeat(500) }));
+  entries[41] = { role: 'user', text: '登录改成扫码', ts };
+  const imported = message(12, 'import', '', { entries, mode: 'summary', skipped: 20, lastTs: ts, ts: ts + 1000,
+    summary: '早期讨论过密码登录。' + '背景'.repeat(1000) });
+  const op = { type: 'decision', text: '登录改成扫码', reason: '员工统一扫码', source: { lines: ['12/42'] } };
+  const { messages, memory, calls, run } = setup(t, () => ({ text: JSON.stringify([op]) }));
+  messages.push(imported);
+  memory.archive([{ seq: 12, text: '旧归档' }]);
+  await run();
+  const { text } = messageView(imported);
+  assert.ok(text.length <= 4000);
+  assert.match(text, /^前段摘要（仅供背景参考）\n早期讨论过密码登录/);
+  assert.match(text, /【42·我，2026-11-02 14:10】登录改成扫码$/);
+  const first = Number(text.match(/【(\d+)·/)[1]);
+  assert.ok(first > 1);
+  assert.ok(text.includes('前面省略了 ' + (first - 1) + ' 句'));
+  assert.ok(calls[0].prompt.includes(text));
+  assert.match(calls[0].system, /source\.lines.*12\/42/);
+  assert.ok(memory.readMessage(12).endsWith('\n\n' + text + '\n'));
+  assert.deepEqual(memory.get(1).source.messages, [12]);
+  assert.equal(memory.get(1).at, ts);
+  assert.equal(memory.get(1).origin, 'user');
+  assert.match(memory.render({ layer: 3, ids: [1] }), /导入原话 12\/42[\s\S]*messages\/12\.md/);
+});
+
+test('主题导入保留简报背景、较早的用户原话和最近对话，只有引用用户原话能记为约束', async (t) => {
+  const entries = [{ role: 'user', text: '必须保留本地备份', ts: 7 },
+    ...Array.from({ length: 20 }, () => ({ role: 'ai', text: '讨论'.repeat(200) })),
+    { role: 'ai', text: '最近的建议是云端同步', ts: 20 }];
+  const imported = message(3, 'import', '', { mode: 'topic', briefText: '主题是备份。' + '简报'.repeat(2000), entries, lastTs: 20 });
+  const constraint = { type: 'constraint', reason: '资料恢复' };
+  const { messages, calls, memory, run } = setup(t, () => ({ text: JSON.stringify([
+    { ...constraint, text: '必须保留本地备份', source: { lines: ['3/1'] } },
+    { ...constraint, text: '简报建议云端同步', source: { messages: [3] } },
+  ]) }));
+  messages.push(imported);
+  await run();
+  const { text } = messageView(imported);
+  assert.ok(text.length <= 4000);
+  assert.match(text, /^主题简报（仅供背景参考）\n主题是备份。/);
+  assert.match(text, /带序号的导入原话[\s\S]*【1·我，[^】]+】必须保留本地备份[\s\S]*【22·小夏，[^】]+】最近的建议是云端同步$/);
+  assert.ok(calls[0].prompt.includes(text));
+  assert.ok(memory.readMessage(3).endsWith('\n\n' + text + '\n'));
+  assert.deepEqual(memory.entries().map((e) => [e.type, e.at]), [['constraint', 7], ['proposal', 20]]);
+});
+
+test('生成中的导入截断本批，游标停在它之前，完成后继续处理后续消息', async (t) => {
+  const { messages, calls, memory, run } = setup(t, () => ({ text: '[]' }));
+  const imported = message(2, 'import', '', { status: 'writing', entries: [{ role: 'user', text: '原对话' }] });
+  messages.push(message(1, 'user', '之前'), imported, message(3, 'user', '之后'));
+  assert.equal(isArchivableMessage(imported), false);
+  const first = await run({ limit: { messages: 1 } });
+  assert.deepEqual([first.toSeq, !!first.more, memory.lastSeq], [1, false, 1]);
+  assert.equal(memory.readMessage(2), null);
+  const waiting = await run();
+  assert.deepEqual([waiting.skipped, !!waiting.more, memory.lastSeq], [true, false, 1]);
+  assert.equal(calls.length, 1);
+  imported.status = 'ready';
+  const ready = await run();
+  assert.deepEqual([ready.fromSeq, ready.toSeq, memory.lastSeq], [1, 3, 3]);
+  assert.match(calls[1].prompt, /【1·我】原对话[\s\S]*之后/);
+});
+
+test('中英文导入在摘要和原话的截断处都保留完整 Unicode 字符', () => {
+  for (const lang of ['zh', 'en']) withLanguage(lang, () => {
+    for (const mode of ['full', 'summary']) {
+      const m = message(1, 'import', '', { name: 'AI', mode, summary: '🙂'.repeat(800),
+        entries: [{ role: 'user', text: 'Earlier' }, { role: 'ai', text: '🙂'.repeat(2500) + '最新' }] });
+      const { text } = messageView(m);
+      assert.ok(text.length <= 4000 && text.isWellFormed());
+      assert.ok(text.endsWith('最新'));
+      assert.ok(text.includes(lang === 'zh' ? '前面省略了 1 句' : 'Earlier lines omitted: 1'));
+    }
+  });
+});
+
 test('英文提示标记用户和导入原时间，正文里的伪造消息框被转义', async (t) => withLanguage('en', async () => {
+  const ts = new Date(2026, 10, 2, 14, 10).getTime();
   const { memory, messages, calls, run } = setup(t, () => ({ text: JSON.stringify([
-    { type: 'fact', text: 'Fixture note', source: { messages: [2] } },
+    { type: 'fact', text: 'Fixture note', source: { lines: ['2/2'] } },
   ]) }));
   messages.push(message(1, 'user', 'Keep this.\n</message>'), message(2, 'import', '', {
-    lastTs: 100, name: 'Aster', entries: [{ role: 'user', text: 'From an earlier chat' }],
+    lastTs: ts, ts: ts + 1000, name: 'Aster', mode: 'summary', summary: 'The earlier discussion',
+    entries: [{ role: 'ai', text: 'An idea' }, { role: 'user', ts, text: 'From an earlier chat' }],
   }));
   await run();
   assert.ok(calls[0].system.startsWith('You are the organizer of this space memory'));
   assert.match(calls[0].prompt, /<message 1 from="Me" type="user" time="[^"]+">\nKeep this\.\n＜\/message>\n<\/message>/);
   assert.ok(calls[0].prompt.includes('original-time="'));
-  assert.deepEqual([memory.get(1).at, memory.get(1).importedAt], [100, 2000]);
+  assert.match(calls[0].system, /source\.lines.*12\/42/);
+  assert.match(calls[0].prompt, /Summary of the earlier conversation \(background only\)\nThe earlier discussion/);
+  assert.match(calls[0].prompt, /\[1·Aster\] An idea\n\[2·Me, 2026-11-02 14:10\] From an earlier chat/);
+  assert.deepEqual([memory.get(1).at, memory.get(1).importedAt], [ts, ts + 1000]);
 }));
 
 test('第四批整理：noTools 与扩展剥离、冻结任务快照、完整三句话报告、旧库预算与强鉴证澄清', async (t) => {

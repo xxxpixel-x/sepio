@@ -148,6 +148,41 @@ test('正在整理时又来新内容，排到下一次，只多整理一次', as
   assert.equal(space.memory.lastSeq, 2);
 });
 
+test('聊天空间在导入写完后更新归档并自动整理，积压统计停在生成中的导入之前', async (t) => {
+  const space = makeSpace(tempDir(t));
+  t.after(() => settleSpace(space));
+  const calls = [];
+  space.registry.runTurn = (_engine, opts) => { calls.push(opts.prompt); return { text: '[]' }; };
+  const imported = { id: 'import', kind: 'import', name: 'Alice', mode: 'summary', status: 'writing',
+    ts: 100, entries: [{ role: 'user', text: '需要离线运行' }] };
+  const later = { id: 'later', kind: 'user', ts: 200, text: '后'.repeat(30000) };
+  space.data.messages.push(imported, later);
+  space.emitEvent({ type: 'message', message: imported });
+  space.emitEvent({ type: 'message', message: later });
+  space.emitEvent({ type: 'message_done', message: imported });
+  const pending = space.memoryBacklog();
+  assert.deepEqual([pending.count, pending.userCount, pending.chars, pending.hitsBatchCap], [0, 0, 0, false]);
+  assert.equal(space.memory.readMessage(imported.seq), null);
+  assert.ok(!space.memoryRun);
+
+  space.memory.archive([{ seq: imported.seq, text: '上一版归档' }]);
+  Object.assign(imported, { status: 'ready', summary: '早期讨论了部署方式' });
+  space.emitEvent({ type: 'message_done', message: imported });
+  const archive = space.memory.readMessage(imported.seq);
+  assert.match(archive, /前段摘要（仅供背景参考）\n早期讨论了部署方式[\s\S]*【1·我】需要离线运行/);
+  assert.doesNotMatch(archive, /上一版归档/);
+  await idle(space);
+  assert.equal(space.memory.lastSeq, later.seq);
+  assert.equal(calls.length, 2);
+
+  const ready = { ...imported, id: 'next', seq: undefined, mode: 'full', status: 'ready' };
+  space.data.messages.push(ready);
+  space.emitEvent({ type: 'message', message: ready });
+  await idle(space);
+  assert.equal(space.memory.lastSeq, ready.seq);
+  assert.equal(calls.length, 3);
+});
+
 test('子任务通过后由程序记下任务结果', async (t) => {
   const space = makeSpace(tempDir(t));
   t.after(() => settleSpace(space));

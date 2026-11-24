@@ -101,7 +101,7 @@ test('外部追加、同长度状态改写和文件删除在下次访问可见',
 
 test('本地写入和重开得到的快照都深冻结，并与传入的对象隔离', (t) => {
   const mem = openMemory(tempDir(t));
-  const entry = { ...sms, source: { messages: [1], tasks: ['T3'], files: ['a.js'] }, files: ['a.js'],
+  const entry = { ...sms, source: { messages: [1], lines: ['1/12'], tasks: ['T3'], files: ['a.js'] }, files: ['a.js'],
     supersedes: [], resolves: [], conflicts: [], attempt: { model: 'demo' }, proposed: { text: '提议' } };
   mem.append([entry]);
   entry.source.messages.push(2);
@@ -112,10 +112,11 @@ test('本地写入和重开得到的快照都深冻结，并与传入的对象�
     assert.throws(() => { e.source.messages = []; }, TypeError);
     assert.throws(() => { e.attempt.model = 'other'; }, TypeError);
     assert.throws(() => { e.proposed.text = ''; }, TypeError);
-    for (const list of [e.source.messages, e.source.tasks, e.source.files, e.files, e.topics, e.related, e.supersedes, e.resolves, e.conflicts]) {
+    for (const list of [e.source.messages, e.source.lines, e.source.tasks, e.source.files, e.files, e.topics, e.related, e.supersedes, e.resolves, e.conflicts]) {
       assert.throws(() => list.push(3), TypeError);
     }
     assert.deepEqual(e.source.messages, [1]);
+    assert.deepEqual(e.source.lines, ['1/12']);
   }
   const { control } = mem.retract(1);
   assert.throws(() => control.retracts.pop(), TypeError);
@@ -191,13 +192,19 @@ test('协调者看全局，工作者四段按编号去重，只收直接依赖�
     result, { ...result, text: '第二版接口', source: { tasks: ['T1/2'] }, supersedes: [4] },
     { ...sms, source: { messages: [1] }, topics: ['验证码'] },
     { ...fact, files: ['src/ui.js'] }, { ...result, task: 'T2', source: { tasks: ['T2/1'] } },
-    { ...fact, type: 'preference', scope: 'T9' }]);
+    { ...fact, type: 'preference', scope: 'T9' },
+    { type: 'decision', text: '规划时假设离线部署', origin: 'default', source: { tasks: ['plan'] } },
+    { ...fact, confirmedBy: 'user' }]);
   const global = mem.render({ layer: 1 });
   assert.equal(mem.render({ layer: 1, task: { coordinator: true } }), global);
   assert.ok(global.includes('#9 ['));
+  assert.match(global, /#10 \[决定·默认通过的\]/);
+  assert.deepEqual(mem.renderWithIds({ layer: 1 }).mandatoryIds, [1, 2, 6, 9]);
+  assert.deepEqual(mem.renderWithIds({ layer: 1, mandatoryOnly: true }).entryIds, [1, 2, 6, 9]);
   const view = mem.render({ layer: 1, member: { id: 'a' }, task: { id: 'T3', deps: ['T1'], files: ['src/ui.js'], text: '验证码' } });
   assert.deepEqual(view.split('\n').map((s) => s.match(/^#\d+/)?.[0] || s),
-    ['### 全员都要遵守', '#1', '### 你的子任务 T3', '#2', '#3', '### 前置任务的结果', '#5', '### 相关', '#6', '#7']);
+    ['### 全员都要遵守', '#1', '#6', '#10', '### 你的子任务 T3', '#2', '#3', '### 前置任务的结果', '#5', '### 相关', '#7']);
+  assert.deepEqual(mem.renderWithIds({ layer: 1, task: { id: 'T3' }, mandatoryOnly: true }).entryIds, [1, 6, 10]);
   assert.ok(mem.render({ layer: 3, ids: [4] }).includes('第一版接口'));
   assert.ok(view.includes('任务 T1 第 2 次执行'));
 });
@@ -212,9 +219,9 @@ test('预算计入换行和标题，有查询保留高分，无查询保留最�
   assert.equal(mem.render({ layer: 1, budget: 1 }), '');
   const task = { id: 'T3', deps: [] };
   assert.equal(mem.render({ layer: 1, task, budget, query: '短信' }), '');
-  const headed = '### 你的子任务 T3\n' + lines[0];
+  const headed = '### 全员都要遵守\n' + lines[0];
   assert.equal(mem.render({ layer: 1, task, budget: estimateTokens(headed), query: '短信' }), headed);
-  const pair = ['### 你的子任务 T3', ...lines.slice(1)].join('\n');
+  const pair = ['### 全员都要遵守', ...lines.slice(1)].join('\n');
   assert.equal(mem.render({ layer: 1, task, budget: estimateTokens(pair) }), pair);
   assert.ok(estimateTokens(mem.render({ layer: 1, task, budget: estimateTokens(pair) - 1 })) <= estimateTokens(pair) - 1);
 });
@@ -263,6 +270,17 @@ test('坏行和未写完的末行可跳过，序号、状态和日志重开后�
   mem.log({ at: 2 });
   assert.deepEqual(mem.logs(1), [{ at: 2 }]);
   assert.deepEqual(mem.logs(2), [{ at: 1 }, { at: 2 }]);
+});
+
+test('导入原话出处只接受字符串数组，缺少该字段的旧条目仍可读', (t) => {
+  const dir = tempDir(t);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const rows = [undefined, '1/1', [1], ['1/1']].map((lines, i) => ({
+    ...fact, id: i + 1, source: { messages: [1], lines },
+  }));
+  fs.writeFileSync(path.join(dir, 'entries.jsonl'), rows.map((e) => JSON.stringify(e)).join('\n'));
+  assert.deepEqual(openMemory(dir).entries().map((e) => e.id), [1, 4]);
+  assert.equal(warnings.mock.callCount(), 2);
 });
 
 test('结果、否决和分歧使用固定的单行文字和出处格式', (t) => {

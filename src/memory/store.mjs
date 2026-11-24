@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { t as tr } from '../i18n.mjs';
 import { estimateTokens, tokenize, unroundedTokens } from './tokens.mjs';
-import { TYPES, normPath } from './rules.mjs';
+import { TYPES, isUserMandatory, isWorkerMandatory, normPath } from './rules.mjs';
 
 const firstLayer = (e) => !!TYPES[e.type]?.firstLayer;
 const validId = (id) => Number.isSafeInteger(id) && id > 0;
@@ -21,7 +21,8 @@ export const isRetractRecord = (r) => !!(r && typeof r === 'object' && !Array.is
 
 function validEntry(e) {
   return validId(e.id) && Object.hasOwn(TYPES, e.type) && isText(e.text) && e.source && typeof e.source === 'object'
-    && optionalList(e.source.messages, validId) && optionalList(e.source.tasks, isText) && optionalList(e.source.files, isText)
+    && optionalList(e.source.messages, validId) && optionalList(e.source.lines, isText)
+    && optionalList(e.source.tasks, isText) && optionalList(e.source.files, isText)
     && optionalList(e.topics, isText) && optionalList(e.files, isText)
     && [e.related, e.supersedes, e.resolves, e.conflicts].every((ids) => optionalList(ids, validId))
     && (e.importedAt == null || (Number.isFinite(e.importedAt) && Number.isFinite(new Date(e.importedAt).getTime())));
@@ -156,6 +157,7 @@ function entryLine(e) {
   if (e.ask) label += '·' + tr('问你');
   const sources = [];
   if (e.source.messages?.length) sources.push(tr('消息 {0}', [join(e.source.messages)]));
+  if (e.source.lines?.length) sources.push(tr('导入原话 {0}', [join(e.source.lines)]));
   for (const ref of e.source.tasks || []) {
     const [id, n] = ref.split('/');
     sources.push(n ? tr('任务 {0} 第 {1} 次执行', [id, n]) : tr('任务 {0}', [id]));
@@ -204,9 +206,6 @@ function ranked(rows, query) {
   })).sort((a, b) => b.score - a.score || b.entry.id - a.entry.id);
 }
 
-const isGlobalMandatory = (e) => e.confirmedBy === 'user' || e.type === 'constraint' || e.type === 'preference'
-  || (e.type === 'rejected' && e.origin === 'user') || (e.type === 'decision' && e.origin === 'user');
-
 function globalRows(rawRecords, business, cutoff) {
   const rows = [];
   const byId = new Map(business.map((e) => [e.id, e]));
@@ -214,7 +213,7 @@ function globalRows(rawRecords, business, cutoff) {
   for (const e of base) {
     if (firstLayer(e) && e.status === 'active') {
       const current = byId.get(e.id);
-      rows.push({ e, text: entryLine(e), active: current?.status === 'active', mandatory: current?.status === 'active' && isGlobalMandatory(e) });
+      rows.push({ e, text: entryLine(e), active: current?.status === 'active', mandatory: current?.status === 'active' && isUserMandatory(e) });
     }
   }
   const first = new Set(business.filter(firstLayer).map((e) => e.id));
@@ -231,7 +230,7 @@ function globalRows(rawRecords, business, cutoff) {
     if (lines.length) {
       const current = byId.get(r.id);
       rows.push({ e: r, text: lines.join('\n'), active: current?.status === 'active' || lines.length > (firstLayer(r) ? 1 : 0),
-        mandatory: current?.status === 'active' && isGlobalMandatory(r) });
+        mandatory: current?.status === 'active' && isUserMandatory(r) });
     }
   }
   return rows;
@@ -239,7 +238,7 @@ function globalRows(rawRecords, business, cutoff) {
 
 function globalActiveRows(business) {
   return business.filter((e) => e.status === 'active' && firstLayer(e)).sort(ascending).map((e) => ({
-    e, text: entryLine(e), section: isGlobalMandatory(e) ? 0 : 1, mandatory: isGlobalMandatory(e), active: true,
+    e, text: entryLine(e), section: isUserMandatory(e) ? 0 : 1, mandatory: isUserMandatory(e), active: true,
   }));
 }
 
@@ -252,11 +251,7 @@ function workerRows(active, task) {
       rows.push({ e, section: index, title, text: entryLine(e), mandatory, active: true });
     }
   }
-  section(0, tr('全员都要遵守'), active.filter((e) => !e.scope && (
-    ['constraint', 'preference'].includes(e.type)
-    || (e.type === 'rejected' && e.origin === 'user')
-    || (e.type === 'decision' && (e.source.tasks?.includes('plan') || e.confirmedBy === 'user'))
-  )), true);
+  section(0, tr('全员都要遵守'), active.filter(isWorkerMandatory), true);
   // 第 2 段先判明确 scope，再匹配无 scope 但归属该任务的条目，避免串入明确属于其他子任务的条目。
   section(1, tr('你的子任务 {0}', [task.id]), active.filter((e) => e.scope === task.id || (!e.scope && taskIds(e).has(task.id))));
   const latest = new Map();

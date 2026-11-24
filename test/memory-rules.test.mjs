@@ -6,7 +6,7 @@ const ctx = {
   messages: new Map([
     [1, { kind: 'user', ts: 10 }], [2, { kind: 'ai', ts: 20 }],
     [3, { kind: 'ai', ts: 30, changes: true }], [4, { kind: 'ai', ts: 40, activities: true }],
-    [5, { kind: 'import', ts: 50, originalTs: 5 }],
+    [5, { kind: 'import', ts: 50, originalTs: 5, entries: [{ role: 'ai', ts: 2 }, { role: 'user', ts: 4 }, { role: 'ai', ts: 0 }] }],
   ]),
   tasks: new Map([['T1', { status: 'approved', approvedAt: 29, attempts: [
     { n: 1, endedAt: 21, error: '未完成' }, { n: 2, endedAt: 28, outcome: 'done' },
@@ -80,6 +80,42 @@ test('项目事实需要用户、文件、任务或实际工具操作的证据',
   assert.equal(run({ type: 'fact', source: messages(2) }).reason, 'AI 没验证过的说法不算项目事实');
 });
 
+test('导入只认本批非交接的用户原话，按每句原时间取最晚并补齐消息出处', () => {
+  const quotes = (...lines) => ({ lines });
+  for (const type of ['decision', 'constraint', 'preference']) {
+    for (const source of [messages(5), quotes('5/1')]) {
+      assert.equal(run({ type, source, at: 49 }).entry.type, 'proposal');
+    }
+    const { entry } = run({ type, source: quotes(' 5/2 ', '5/1', '5/2'), at: 49 });
+    assert.deepEqual([entry.type, entry.origin, entry.at, entry.importedAt], [type, 'user', 4, 50]);
+    assert.deepEqual(entry.source.lines, ['5/2', '5/1']);
+    assert.deepEqual(entry.source.messages, [5]);
+  }
+  assert.equal(run({ source: quotes('5/1', '5/3') }).entry.at, 5);
+  const other = { kind: 'import', ts: 60, entries: [{ role: 'ai' }], activities: true };
+  const both = { ...ctx, messages: new Map([...ctx.messages, [6, other]]), knownFiles: new Set(['db.sql']) };
+  const op = { ...decision, source: { messages: [6], lines: ['5/2', '6/1'] } };
+  const { entry } = check(op, [], both);
+  assert.deepEqual([entry.at, entry.importedAt, entry.source.messages], [60, 60, [6, 5]]);
+  assert.equal(check({ ...decision, type: 'fact', source: messages(6) }, [], both).ok, false);
+  assert.equal(check({ ...decision, type: 'fact', source: { messages: [6], files: ['db.sql'] } }, [], both).entry.type, 'fact');
+  for (const extra of [
+    { messages: new Map([[5, { ...ctx.messages.get(5), inBatch: false }]]) },
+    { handoffSeqs: new Set([5]) },
+  ]) assert.equal(check({ ...decision, source: quotes('5/2') }, [], { ...ctx, ...extra }).entry.type, 'proposal');
+});
+
+test('导入原话编号必须完整、指向已有导入且在原话范围内，混入一条坏引用就拒绝', () => {
+  for (const ref of ['5', '5/0', '0/1', '5/-1', '5/1.5', '5/1/2', '5/9007199254740993', '', 42]) {
+    assert.match(run({ source: { messages: [1], lines: ['5/2', ref] } }).reason, /导入原话编号不合法/);
+  }
+  assert.match(run({ source: { lines: '5/2' } }).reason, /必须是数组/);
+  for (const [ref, reason] of [['99/1', /消息 99 不存在/], ['1/1', /消息 1 不是导入/], ['5/4', /原话 5\/4 不存在/]]) {
+    assert.match(run({ source: { lines: [ref] } }).reason, reason);
+  }
+  assert.equal(Object.hasOwn(run({ source: { messages: [5], lines: [] } }).entry.source, 'lines'), false);
+});
+
 test('取代要求有效目标、相同主题、兼容类型、同范围和回应旧原因', () => {
   for (const [patch, reason] of [
     [{ target: 15 }, /不存在/], [{ text: '新增图表', topics: [] }, /同一件事/],
@@ -90,6 +126,40 @@ test('取代要求有效目标、相同主题、兼容类型、同范围和回�
   assert.deepEqual(run({ ...change, type: 'constraint' }, [old]).entry.supersedes, [12]);
   const fact = { ...old, type: 'fact', reason: '', origin: undefined };
   assert.deepEqual(run({ ...change, type: 'fact' }, [fact]).entry.supersedes, [12]);
+});
+
+test('取代按归一化主题、正文中的主题和去重后的实义词识别同一件事', () => {
+  const replace = (before, after, topicsBefore = [], topicsAfter = []) => run(
+    { ...change, target: 1, text: after, topics: topicsAfter }, [{ ...old, id: 1, text: before, topics: topicsBefore }]);
+  for (const [before, after] of [
+    ['使用项目文件生成图标', '使用项目文件校对合同'],
+    ['the project files need code', 'code for files in the project'],
+    ['2026 春季排班', '2026 海报配色'], ['限额 300', '宽度 300'],
+    ['登录 登录', '登录 登录 登录'], ['JWT signing', 'Rotate JWT'],
+  ]) assert.match(replace(before, after).reason, /同一件事/);
+  assert.match(replace('生成图标', '使用项目文件校对合同', ['使用']).reason, /同一件事/);
+  assert.match(replace('展品𠀀', '𠀀 日报', ['𠀀']).reason, /同一件事/);
+  for (const args of [
+    ['登录方式：账号密码', '登录改成扫码', [], [' 登录 ']],
+    ['使用账号密码', '登录改成扫码', ['登录']],
+    ['轮换密钥', '延长有效期', [' ＯＡＵＴＨ '], ['OAuth']],
+    ['pnpm 构建前端', '工具链换用 PNPM'], ['Migrate PostgreSQL', 'Tune postgresql'],
+    ['JWT 签名', '轮换 jwt'], ['HTTP_2 negotiation', 'Disable http_2'], ['OAuth2 flows', 'Renew oauth2'],
+    ['JWT TLS handshake', 'Rotate TLS JWT'],
+  ]) assert.deepEqual(replace(...args).entry.supersedes, [1]);
+});
+
+test('满十条才按有效条目数过滤高频词，同一条的重复词只计一次，恰好两成仍保留', () => {
+  const target = { ...old, id: 1, text: '缓存 Redis', topics: [] };
+  const patch = { ...change, target: 1, text: 'Redis 集群迁移', topics: [] };
+  const others = Array.from({ length: 9 }, (_, i) => ({ id: i + 2, type: 'fact', text: '服务 ' + i }));
+  others[0] = { ...others[0], text: 'Redis Redis', topics: ['redis'] };
+  assert.deepEqual(run(patch, [target, ...others]).entry.supersedes, [1]);
+  others[1].topics = ['redis'];
+  assert.match(run(patch, [target, ...others]).reason, /同一件事/);
+  assert.deepEqual(run(patch, [target, ...others.slice(0, 8)]).entry.supersedes, [1]);
+  others[1].status = 'superseded';
+  assert.deepEqual(run(patch, [target, ...others, { id: 11, type: 'fact', text: '网络' }]).entry.supersedes, [1]);
 });
 
 test('AI 做法可以更改默认决定；用户定的保留，另记分歧', () => {
@@ -108,14 +178,15 @@ test('AI 做法可以更改默认决定；用户定的保留，另记分歧', ()
 });
 
 test('补导原话按原时间归档，旧目标沿取代链定位当前条目', () => {
-  const r = run({ ...change, source: messages(5) }, [old]);
-  assert.deepEqual([r.entry.at, r.entry.importedAt, r.entry.supersededBy], [5, 50, 12]);
+  const source = { lines: ['5/2'] };
+  const r = run({ ...change, source, at: 49 }, [old]);
+  assert.deepEqual([r.entry.at, r.entry.importedAt, r.entry.supersededBy], [4, 50, 12]);
   assert.equal(r.entry.supersedes, undefined);
   assert.match(r.note, /历史/);
   assert.equal(run({ source: messages(5), at: 60 }).entry.at, 5);
-  assert.equal(run({ source: messages(5), at: 7 }).entry.at, 7);
+  assert.equal(run({ source: messages(5), at: 7 }).entry.at, 5);
   const latest = { ...old, id: 18, at: 25 };
-  assert.equal(run({ ...change, source: messages(5) }, [{ ...old, status: 'superseded', by: 18 }, latest]).entry.supersededBy, 18);
+  assert.equal(run({ ...change, source }, [{ ...old, status: 'superseded', by: 18 }, latest]).entry.supersededBy, 18);
 });
 
 test('解决问题、提议和分歧；降级的提议不能解决目标', () => {

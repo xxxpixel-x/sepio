@@ -1,5 +1,5 @@
 import { t as tr } from '../i18n.mjs';
-import { tokenize } from './tokens.mjs';
+import { STOP_WORDS, tokenize } from './tokens.mjs';
 
 export const TYPES = {
   decision: { label: '决定', firstLayer: true, decisionGroup: true, open: false, needsReason: true, workerRelated: true },
@@ -29,6 +29,10 @@ const isOpen = (type) => !!TYPES[type]?.open;
 const isDecisionGroup = (type) => !!TYPES[type]?.decisionGroup;
 const isUserProtected = (e) => e.confirmedBy === 'user' || e.origin === 'user' || ['constraint', 'preference'].includes(e.type);
 
+export const isUserMandatory = (e) => !!TYPES[e.type]?.firstLayer && (e.confirmedBy === 'user'
+  || e.type === 'constraint' || e.type === 'preference' || ((e.type === 'decision' || e.type === 'rejected') && e.origin === 'user'));
+export const isWorkerMandatory = (e) => !e.scope && (isUserMandatory(e) || (e.type === 'decision' && !!e.source?.tasks?.includes('plan')));
+
 function pickAttemptMeta(meta) {
   if (!meta || typeof meta !== 'object') return null;
   const out = {};
@@ -42,6 +46,22 @@ function pickAttemptMeta(meta) {
 function evidence(entry, op, ctx) {
   const proof = { user: false, acted: false, observed: false, handoff: false, verifiedFile: false,
     handoffMeta: null, taskAttempt: null, freshUserSeqs: [], taskAttemptTimes: [] };
+  const cited = new Map();
+  for (const ref of entry.source.lines || []) {
+    const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(ref);
+    if (!match) return fail('导入原话编号不合法：{0}', ref);
+    const seq = Number(match[1]), lineNo = Number(match[2]);
+    if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(lineNo)) return fail('导入原话编号不合法：{0}', ref);
+    const m = ctx?.messages?.get(seq);
+    if (!m) return fail('出处里的消息 {0} 不存在', seq);
+    if (m.kind !== 'import') return fail('出处里的消息 {0} 不是导入对话', seq);
+    const line = m.entries?.[lineNo - 1];
+    if (!line) return fail('出处里的导入原话 {0} 不存在', ref);
+    const at = number(line.ts) && Number.isFinite(new Date(line.ts).getTime()) ? line.ts : number(m.originalTs || m.ts);
+    const prior = cited.get(seq);
+    cited.set(seq, { at: Math.max(prior?.at ?? 0, at), user: line.role === 'user' || !!prior?.user });
+  }
+  if (cited.size) entry.source.messages = unique([...entry.source.messages, ...cited.keys()]);
   if (!ctx) {
     entry.at = number(op.at);
     proof.user = entry.origin === 'user' || ['constraint', 'preference'].includes(entry.type);
@@ -77,7 +97,7 @@ function evidence(entry, op, ctx) {
     let at = number(m.ts);
     if (m.kind === 'import') {
       entry.importedAt = Math.max(entry.importedAt ?? 0, at);
-      at = Number.isFinite(op.at) && op.at >= 0 && op.at <= at ? op.at : number(m.originalTs);
+      at = cited.get(seq)?.at ?? number(m.originalTs || m.ts);
     }
     entry.at = Math.max(entry.at, at);
     const inBatch = m.inBatch !== false;
@@ -85,12 +105,12 @@ function evidence(entry, op, ctx) {
     proof.handoff ||= isHandoff;
     if (isHandoff && !proof.handoffMeta) proof.handoffMeta = pickAttemptMeta(ctx.handoffs?.get(seq));
     // 交接锚点不计入用户证据；普通聊天用户证据仅认本批展示范围内的消息。
-    if (inBatch && !isHandoff && (m.kind === 'user' || m.kind === 'import')) {
+    if (inBatch && !isHandoff && (m.kind === 'user' || cited.get(seq)?.user)) {
       proof.user = true;
       if (m.kind === 'user') proof.freshUserSeqs.push(seq);
     }
     proof.acted ||= m.kind === 'ai' && m.changes === true;
-    proof.observed ||= m.activities === true || m.changes === true;
+    proof.observed ||= m.kind !== 'import' && (m.activities === true || m.changes === true);
   }
   if (!entry.source.messages.length || taskTime > entry.at) entry.at = Math.max(entry.at, taskTime);
   proof.verifiedFile = ctx.knownFiles
@@ -99,14 +119,39 @@ function evidence(entry, op, ctx) {
   return proof;
 }
 
-function sameSubject(a, b) {
+const normalized = (s) => s.normalize('NFKC').toLowerCase().trim();
+const subjectWords = (e) => new Set(tokenize([e.text, ...(e.topics || [])].join(' ')));
+const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+function sameSubject(a, b, entries) {
   // 子任务编号本身就标识同一项交付，重做后的报告可以完全不同。
   if (a.type === 'result' || b.type === 'result') return a.type === b.type && a.task === b.task;
   if (!(isDecisionGroup(a.type) && isDecisionGroup(b.type)) && a.type !== b.type) return false;
-  if (a.topics.some((t) => b.topics?.includes(t))) return true;
-  const words = (e) => tokenize([e.text, ...(e.topics || [])].join(' '));
-  const old = new Set(words(b));
-  return words(a).some((w) => old.has(w));
+  const topicsA = (a.topics || []).map(normalized).filter(Boolean);
+  const topicsB = (b.topics || []).map(normalized).filter(Boolean);
+  if (topicsA.some((t) => topicsB.includes(t))) return true;
+  const textA = normalized(a.text), textB = normalized(b.text);
+  const mentioned = (topics, text) => topics.some((t) => [...t].length >= 2 && !STOP_WORDS.has(t) && text.includes(t));
+  if (mentioned(topicsA, textB) || mentioned(topicsB, textA)) return true;
+
+  const shared = subjectWords(a).intersection(subjectWords(b)).difference(STOP_WORDS);
+  if (!shared.size) return false;
+  const active = entries.filter(live);
+  if (active.length >= 10) {
+    const counts = new Map();
+    for (const e of active) {
+      for (const w of subjectWords(e)) if (shared.has(w)) counts.set(w, (counts.get(w) || 0) + 1);
+    }
+    for (const [w, count] of counts) if (count * 5 > active.length) shared.delete(w);
+  }
+  if (shared.size !== 1) return shared.size >= 2;
+  const [word] = shared;
+  if ([...word].length < 3 || !/\p{L}/u.test(word)) return false;
+  if (/[\p{N}_]/u.test(word)) return true;
+  if (!/^[a-z]+$/.test(word)) return false;
+  const text = textA + ' ' + textB;
+  if (cjk.test(text)) return true;
+  return word.length >= 4 && !/\p{L}/u.test(text.replace(/[a-z]+/g, ''));
 }
 
 function latestTarget(target, byId) {
@@ -127,8 +172,11 @@ function parseEntry(op, byId) {
   if (!text) return fail('条目内容为空');
   if (TYPES[type].needsReason && !reason) return fail('没有写原因');
   const source = { messages: unique(list(op.source?.messages)), tasks: strings(op.source?.tasks), files: paths(op.source?.files) };
+  if (op.source?.lines != null && !Array.isArray(op.source.lines)) return fail('导入原话出处必须是数组');
+  const lines = unique(list(op.source?.lines).map(clean));
+  if (lines.length) source.lines = lines;
   const task = clean(op.task);
-  if (!source.messages.length && !source.tasks.length && !source.files.length) return fail('没有出处');
+  if (!source.messages.length && !lines.length && !source.tasks.length && !source.files.length) return fail('没有出处');
   if (source.messages.some((seq) => !Number.isSafeInteger(seq) || seq < 1)) return fail('消息编号不合法');
   if (type === 'result') {
     if (!task) return fail('任务结果没有子任务编号');
@@ -176,13 +224,13 @@ function classify(entry, proof, op, notes) {
   }
 }
 
-function linkTargets(op, entry, type, byId, proof, notes) {
+function linkTargets(op, entry, type, entries, byId, proof, notes) {
   const replaces = [...list(op.supersedes)];
   const resolves = [...list(op.resolves)];
   if (op.op === 'supersede' && (op.target != null || !replaces.length)) replaces.push(op.target);
   if ((op.op === 'resolve' && (op.target != null || !resolves.length)) || (op.op === 'reject' && op.target != null)) resolves.push(op.target);
   if (type === 'result') {
-    const results = [...byId.values()].filter((e) => e.type === 'result' && e.task === entry.task);
+    const results = entries.filter((e) => e.type === 'result' && e.task === entry.task);
     const attempts = entry.source.tasks.filter((ref) => ref.startsWith(entry.task + '/'));
     const repeated = results.find((e) => attempts.some((ref) => e.source.tasks?.includes(ref)));
     if (repeated) return fail('这次执行已经记为 #{0}', repeated.id);
@@ -201,7 +249,7 @@ function linkTargets(op, entry, type, byId, proof, notes) {
     const current = live(target) ? target : latestTarget(target, byId);
     if (!current || !live(current)) return fail('#{0} 已经被取代了', id);
     if (isOpen(current.type)) { resolves.push(current.id); continue; }
-    if (!sameSubject({ ...entry, type }, current)) return fail('看不出和 #{0} 是同一件事', current.id);
+    if (!sameSubject({ ...entry, type }, current, entries)) return fail('看不出和 #{0} 是同一件事', current.id);
     if (entry.scope !== clean(current.scope)) return fail('适用范围不同');
     if (current.reason && !entry.answers && type !== 'result') return fail('没有回应 #{0} 的原因', current.id);
     const older = entry.at < current.at;
@@ -256,7 +304,7 @@ export function check(op, entries = [], ctx) {
     const invalid = classify(entry, proof, op, notes);
     if (invalid) return invalid;
   }
-  const invalid = linkTargets(op, entry, type, byId, proof, notes);
+  const invalid = linkTargets(op, entry, type, entries, byId, proof, notes);
   if (invalid) return invalid;
   const sameKey = (e) => e.type === entry.type && clean(e.scope) === entry.scope
     && clean(e.task) === clean(entry.task) && compactText(e.text) === compactText(entry.text);
