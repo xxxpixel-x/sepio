@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { t as tr } from '../i18n.mjs';
-import { tokenize } from './tokens.mjs';
+import { estimateTokens, tokenize, unroundedTokens } from './tokens.mjs';
 import { TYPES, normPath } from './rules.mjs';
 
 const firstLayer = (e) => !!TYPES[e.type]?.firstLayer;
@@ -32,10 +32,28 @@ function read(file) {
   catch (e) { if (e.code === 'ENOENT') return null; throw e; }
 }
 
-function readRawRecords(file) {
+function fileStat(file) {
+  try {
+    const { size, mtimeNs, ctimeNs } = fs.statSync(file, { bigint: true });
+    return { size, mtimeNs, ctimeNs };
+  } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+}
+
+const sameStat = (a, b) => a?.size === b?.size && a?.mtimeNs === b?.mtimeNs && a?.ctimeNs === b?.ctimeNs;
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
+// 本地追加的编号都大于旧 maxId，只解析新写入的行，快照与重开后的 JSON 一致。
+function recordSnapshot(stat, lines, previous) {
   const candidates = [];
-  let maxId = 0;
-  for (const line of (read(file) || '').split('\n')) {
+  let maxId = previous?.maxId ?? 0;
+  for (const line of lines) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line);
@@ -43,17 +61,17 @@ function readRawRecords(file) {
       if (validId(row.id)) maxId = Math.max(maxId, row.id);
       if (!validEntry(row) && !isRetractRecord(row)) throw new Error(tr('记录格式不对'));
       candidates.push(row);
-    } catch (e) { console.warn(tr('跳过无法读取的记录 {0}：{1}', [path.basename(file), e.message])); }
+    } catch (e) { console.warn(tr('跳过无法读取的记录 {0}：{1}', ['entries.jsonl', e.message])); }
   }
   candidates.sort(ascending);
-  const records = [];
+  const records = previous ? [...previous.records] : [];
   const seenIds = new Set();
-  const businessIds = new Set();
+  const businessIds = new Set(previous?.business.map((e) => e.id));
   for (const row of candidates) {
     if (seenIds.has(row.id)) continue;
     if (isRetractRecord(row)) {
       if (row.retracts.some((targetId) => targetId >= row.id || !businessIds.has(targetId))) {
-        console.warn(tr('跳过无法读取的记录 {0}：{1}', [path.basename(file), tr('记录格式不对')]));
+        console.warn(tr('跳过无法读取的记录 {0}：{1}', ['entries.jsonl', tr('记录格式不对')]));
         continue;
       }
       seenIds.add(row.id);
@@ -64,7 +82,7 @@ function readRawRecords(file) {
       records.push(row);
     }
   }
-  return { records, maxId };
+  return deepFreeze({ stat, records, maxId, business: withStatus(records) });
 }
 
 function readLogLines(file) {
@@ -82,15 +100,17 @@ function readLogLines(file) {
 
 // 上一次写入可能中断在半行；保留原字节，把新记录写在新的一行。
 function appendLines(file, rows) {
-  if (!rows.length) return;
+  if (!rows.length) return [];
+  const lines = rows.map((r) => JSON.stringify(r));
   const fd = fs.openSync(file, 'a+');
   try {
     const size = fs.fstatSync(fd).size;
     const last = Buffer.alloc(1);
     if (size) fs.readSync(fd, last, 0, 1, size - 1);
     const prefix = size && last[0] !== 10 ? '\n' : '';
-    fs.writeFileSync(fd, prefix + rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    fs.writeFileSync(fd, prefix + lines.join('\n') + '\n');
   } finally { fs.closeSync(fd); }
+  return lines;
 }
 
 // 两遍派生状态：第一遍收集撤回控制行；第二遍 supersedes 扫全部业务行（不自动复活旧 L1），resolves 仅扫未撤回行（重开被解决的问题/分歧）。
@@ -263,17 +283,18 @@ function rowText(rows) {
 }
 
 function fit(rows, budget, query, { sectioned = false } = {}) {
-  const full = rowText(rows);
-  if (!Number.isFinite(budget) || full.length <= budget) return rows;
+  if (!Number.isFinite(budget) || estimateTokens(rowText(rows)) <= budget) return rows;
   const businessRows = rows.filter((r) => !isRetractRecord(r.e)).map((r) => r.e);
   const scores = new Map(ranked(businessRows, query).map(({ entry, score }) => [entry.id, score]));
   const kept = new Set(), headings = new Set();
-  let left = budget;
+  let left = Math.floor(budget);
   const tryKeep = (r) => {
-    let cost = r.text.length + (kept.size ? 1 : 0);
-    if (r.title && !headings.has(r.title)) cost += r.title.length + 5;
-    if (cost <= left) { kept.add(r); if (r.title) headings.add(r.title); left -= cost; return true; }
-    return false;
+    const heading = r.title && !headings.has(r.title) ? '### ' + r.title + '\n' : '';
+    const cost = unroundedTokens((kept.size ? '\n' : '') + heading + r.text);
+    if (cost > left) return;
+    kept.add(r);
+    if (r.title) headings.add(r.title);
+    left -= cost;
   };
   if (sectioned) {
     const groups = new Map();
@@ -343,15 +364,19 @@ export function openMemory(dir) {
   const file = (name) => path.join(dir, name);
   const ensure = () => fs.mkdirSync(file('messages'), { recursive: true }); // 写的时候才建目录，只读不留下空目录
   const msgFile = (seq) => file(`messages/${seq}.md`);
+  const entriesFile = file('entries.jsonl'), stateFile = file('state.json');
+  let snapshot, stateSnapshot, lastMarkdown;
   const readAll = () => {
-    const { records, maxId } = readRawRecords(file('entries.jsonl'));
-    return { records, maxId, business: withStatus(records) };
+    const stat = fileStat(entriesFile);
+    if (!snapshot || !sameStat(snapshot.stat, stat)) {
+      snapshot = recordSnapshot(stat, stat ? (read(entriesFile) || '').split('\n') : []);
+    }
+    return snapshot;
   };
   const entries = () => readAll().business;
   const active = () => entries().filter((e) => e.status === 'active');
-  function state() {
+  function parseState(raw) {
     const initial = { lastSeq: 0, compactedAt: 0 };
-    const raw = read(file('state.json'));
     if (raw == null) return initial;
     try {
       const s = JSON.parse(raw);
@@ -359,10 +384,21 @@ export function openMemory(dir) {
       return s;
     } catch (e) { console.warn(tr('跳过无法读取的记录 {0}：{1}', ['state.json', e.message])); return initial; }
   }
+  function state() {
+    const stat = fileStat(stateFile);
+    if (!stateSnapshot || !sameStat(stateSnapshot.stat, stat)) {
+      stateSnapshot = { stat, value: parseState(stat && read(stateFile)) };
+    }
+    return stateSnapshot.value;
+  }
   function write(name, data) {
     ensure();
     fs.writeFileSync(file(name + '.tmp'), data);
     fs.renameSync(file(name + '.tmp'), file(name));
+  }
+  function writeState(value) {
+    write('state.json', JSON.stringify(value));
+    stateSnapshot = { stat: fileStat(stateFile), value };
   }
   function renderWithIds({ layer = 1, task, budget, query, ids = [], sinceId, mandatoryOnly = false } = {}, snapshot) {
     const snap = snapshot || readAll();
@@ -391,7 +427,7 @@ export function openMemory(dir) {
         sectioned = true;
       } else {
         selected = globalRows(rawRecords, rows, state().compactedAt);
-        if (mandatoryOnly || (Number.isFinite(budget) && rowText(selected).length > budget)) {
+        if (mandatoryOnly || (Number.isFinite(budget) && estimateTokens(rowText(selected)) > budget)) {
           // 一旦触发裁剪，全局视图切回当前有效 L1 投影，绝不发出失效约束却丢掉更正/撤回行。
           selected = globalActiveRows(rows);
           sectioned = true;
@@ -431,29 +467,38 @@ export function openMemory(dir) {
     const rows = snap.business;
     const lines = rows.map((e) => entryLine(e) + (e.status === 'active' ? '' : tr('〔{0}〕', [statusText(e)])));
     const section = (title, body) => ['## ' + tr(title), body].filter(Boolean).join('\n');
-    write('memory.md', [tr('这是空间记忆库，可按编号查条目和原话。'), section('每轮都带', render({ layer: 1 }, snap)),
-      section('目录', render({ layer: 2, includeFiles: true }, snap)), section('全部条目', lines.join('\n'))].join('\n\n') + '\n');
+    const markdown = [tr('这是空间记忆库，可按编号查条目和原话。'), section('每轮都带', render({ layer: 1 }, snap)),
+      section('目录', render({ layer: 2, includeFiles: true }, snap)), section('全部条目', lines.join('\n'))].join('\n\n') + '\n';
+    if (markdown === lastMarkdown && fs.existsSync(file('memory.md'))) return;
+    write('memory.md', markdown);
+    lastMarkdown = markdown;
+  }
+  function appendRecords(previous, added) {
+    ensure();
+    const lines = appendLines(entriesFile, added);
+    snapshot = recordSnapshot(fileStat(entriesFile), lines, previous);
+    rewrite(snapshot);
+    return snapshot;
   }
   return {
     dir, entries, active, render, renderWithIds,
     get latestId() { return readAll().maxId; },
     get: (id) => entries().find((e) => e.id === id),
+    lines(ids) {
+      if (!ids.length) return [];
+      const byId = new Map(entries().map((e) => [e.id, e]));
+      return ids.filter((id) => byId.has(id)).map((id) => entryLine(byId.get(id)).split(/\r?\n/, 1)[0]);
+    },
     append(batch) {
       if (!batch?.length) return [];
-      const { records, maxId } = readRawRecords(file('entries.jsonl'));
-      let id = maxId;
+      const previous = readAll();
+      let id = previous.maxId;
       const added = batch.map(({ status, by, retractedSeqAt, retractedAt, ...entry }) => ({ ...entry, id: ++id, addedAt: Date.now() }));
-      ensure();
-      appendLines(file('entries.jsonl'), added);
-      const nextRecords = [...records, ...added];
-      const business = withStatus(nextRecords);
-      rewrite({ records: nextRecords, maxId: id, business });
-      const addedIds = new Set(added.map((a) => a.id));
-      return business.filter((e) => addedIds.has(e.id));
+      return appendRecords(previous, added).business.filter((e) => e.id > previous.maxId);
     },
     retract(targetId, { seqAt = 0 } = {}) {
-      const { records, maxId } = readRawRecords(file('entries.jsonl'));
-      const business = withStatus(records);
+      const previous = readAll();
+      const { records, maxId, business } = previous;
       const target = business.find((e) => e.id === targetId);
       if (!target) throw Object.assign(new Error(tr('条目 #{0} 不存在', [targetId])), { status: 404 });
       if (target.status === 'retracted') {
@@ -467,12 +512,8 @@ export function openMemory(dir) {
         seqAt: Number.isSafeInteger(seqAt) && seqAt >= 0 ? seqAt : 0,
         addedAt: Date.now(),
       };
-      ensure();
-      appendLines(file('entries.jsonl'), [control]);
-      const nextRecords = [...records, control];
-      const nextBusiness = withStatus(nextRecords);
-      rewrite({ records: nextRecords, maxId: control.id, business: nextBusiness });
-      return { already: false, control, entry: nextBusiness.find((e) => e.id === targetId) };
+      const next = appendRecords(previous, [control]);
+      return { already: false, control: next.records.at(-1), entry: next.business.find((e) => e.id === targetId) };
     },
     corrections(sinceId = 0) {
       const { records, business } = readAll();
@@ -483,7 +524,7 @@ export function openMemory(dir) {
     get lastSeq() { return state().lastSeq; },
     setLastSeq(n) {
       const s = state();
-      if (validId(n) && n > s.lastSeq) write('state.json', JSON.stringify({ ...s, lastSeq: n }));
+      if (validId(n) && n > s.lastSeq) writeState({ ...s, lastSeq: n });
     },
     get compactedAt() { return state().compactedAt; },
     compactableCount() {
@@ -505,7 +546,7 @@ export function openMemory(dir) {
     },
     compact() {
       const snap = readAll(), compactedAt = snap.maxId;
-      write('state.json', JSON.stringify({ ...state(), compactedAt }));
+      writeState({ ...state(), compactedAt });
       rewrite(snap);
       return { compactedAt };
     },

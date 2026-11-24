@@ -1,20 +1,14 @@
 // 同一份上下文既用于实际调用，也用于成员面板的预览。
 import { t as tr } from './i18n.mjs';
 import { filesForPrompt } from './engines/file-blocks.mjs';
+import { estimateTokens } from './memory/tokens.mjs';
+
+export { estimateTokens };
 
 export const HISTORY_STEP = 10;
 const uniqueIds = (ids) => [...new Set(ids)].sort((a, b) => a - b);
 const join = (parts) => parts.filter(Boolean).join('\n\n');
 export const escapeTags = (text) => String(text ?? '').replace(/<(\s*\/?\s*)(消息|message)(?=[\s>/]|$)/gi, '＜$1$2');
-
-export function estimateTokens(text) {
-  let han = 0, other = 0;
-  for (const ch of String(text || '')) {
-    if (/\p{Script=Han}/u.test(ch)) han++;
-    else other++;
-  }
-  return han + Math.ceil(other / 4);
-}
 
 export function limitKeyFor(member, provider) {
   const model = member.model || provider?.model || 'default';
@@ -100,7 +94,12 @@ function originals(memory, messages, references, hits, included) {
 export function memoryForTurn({ memory, memoryDir, task, query = '', references = query, messages = [], sinceId, api, canReadMemoryDir }, { extras = true, budget, mandatoryOnly = false } = {}) {
   if (!memory) return emptyMemory();
   const canReadDir = canReadMemoryDir === true;
-  const one = memory.renderWithIds({ layer: 1, task, sinceId, query, budget, mandatoryOnly });
+  const heading = tr('# 空间记忆库') + '\n';
+  const dirHint = canReadDir && memoryDir ? tr('只读记忆库：{0}（memory.md 和 messages/<seq>.md）', [memoryDir]) : '';
+  // L1 插入上下文多一个段间空行，有目录提示时正文与提示之间还有一个。
+  const innerBudget = Number.isFinite(budget)
+    ? Math.max(0, budget - estimateTokens(heading + (dirHint ? '\n\n' + dirHint : '') + '\n\n')) : budget;
+  const one = memory.renderWithIds({ layer: 1, task, sinceId, query, budget: innerBudget, mandatoryOnly });
   const directory = extras && sinceId == null && !mandatoryOnly ? memory.render({ layer: 2 }) : '';
   // 先排除已在第 1 层的条目再取前 6 条。
   const hits = extras && !task && !mandatoryOnly
@@ -110,13 +109,12 @@ export function memoryForTurn({ memory, memoryDir, task, query = '', references 
   const detail = hitIds.length ? memory.render({ layer: 3, ids: hitIds }) : '';
   const included = [...one.entryIds, ...hitIds];
   const source = extras && !canReadDir && !mandatoryOnly ? originals(memory, messages, references, hits, included) : { text: '', entryIds: [] };
-  const hint = canReadDir && memoryDir && (one.text || directory || detail || (extras && sinceId == null && memory.entries().length))
-    ? tr('只读记忆库：{0}（memory.md 和 messages/<seq>.md）', [memoryDir]) : '';
+  const hint = dirHint && (one.text || directory || detail || (extras && sinceId == null && memory.entries().length)) ? dirHint : '';
   const l1Body = join([one.text, hint]);
-  const l1 = l1Body ? escapeTags(tr('# 空间记忆库') + '\n' + l1Body) : '';
+  const l1 = l1Body ? escapeTags(heading + l1Body) : '';
   const l2 = directory ? escapeTags(tr('## 记忆库目录') + '\n' + directory) : '';
   const prefixBody = join([one.text, directory, hint]);
-  const prefix = prefixBody ? escapeTags(tr('# 空间记忆库') + '\n' + prefixBody) : '';
+  const prefix = prefixBody ? escapeTags(heading + prefixBody) : '';
   const extraText = join([detail, source.text]);
   return {
     prefix,
@@ -200,14 +198,13 @@ export function assembleContext({ system, tokenBudget, imports = [], lines = [],
   }
   // 5. 缩减非必守记忆（必守硬约束与增量撤回禁止静默置空）
   if (size() > tokenBudget && (mem.l1 || mem.prefix)) {
-    const chars = (mem.l1 || mem.prefix).length;
-    const mandatoryMem = memory({ extras: false, mandatoryOnly: true });
-    const hasMandatory = (mandatoryMem.mandatoryIds?.length || 0) > 0;
     mem = emptyMemory();
     const available = Math.max(0, tokenBudget - size());
-    mem = memory({ extras: false, budget: Math.min(chars, available * 4) });
-    if (size() > tokenBudget) mem = memory({ extras: false, budget: available });
-    if (size() > tokenBudget) mem = hasMandatory ? mandatoryMem : emptyMemory();
+    mem = memory({ extras: false, budget: available });
+    if (mem.truncatedMandatory || size() > tokenBudget) {
+      const mandatoryMem = memory({ extras: false, mandatoryOnly: true });
+      mem = mandatoryMem.mandatoryIds?.length ? mandatoryMem : emptyMemory();
+    }
   }
   // 6. 极小窗口下头尾摘录导入 / 提要 / 交接 / 超长单条消息
   for (let i = 0; i < blocks.length && size() > tokenBudget; i++) {

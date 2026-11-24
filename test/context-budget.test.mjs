@@ -70,6 +70,28 @@ test('old imports condense individually before stepped history, memory, then fil
   assert.ok(size(tiny) <= 520);
 });
 
+test('中文 L1 首次按剩余 token 裁剪即能保留部分非必守决定，含只读目录提示', (t) => {
+  const memory = openMemory(tempDir(t));
+  memory.append([{ type: 'constraint', text: '必须保留的约束', source: {} },
+    ...['甲', '乙', '丙'].map((name) => ({ type: 'decision', origin: 'default', text: '默认采用方案' + name, source: {} }))]);
+  const space = chat([{ kind: 'user', seq: 1, text: '继续' }]);
+  const renders = t.mock.method(memory, 'renderWithIds');
+  const size = (ctx) => estimateTokens(ctx.system) + estimateTokens(ctx.prompt);
+  for (const canReadMemoryDir of [false, true]) {
+    const opts = { system: '规则', memory, memoryDir: memory.dir, canReadMemoryDir };
+    const full = buildTurnContext(space, member, opts);
+    assert.deepEqual(full.breakdown.memory.entryIds, [1, 2, 3, 4]);
+    const tokenBudget = size(full) - 1;
+    renders.mock.resetCalls();
+    const clipped = buildTurnContext(space, member, { ...opts, tokenBudget });
+    assert.ok(size(clipped) <= tokenBudget);
+    assert.deepEqual(clipped.breakdown.memory.entryIds, [1, 3, 4]);
+    assert.equal(clipped.prompt.includes(memory.dir), canReadMemoryDir);
+    assert.equal(renders.mock.calls.filter((call) => Number.isFinite(call.arguments[0].budget)).length, 1);
+    assert.ok(renders.mock.calls.every((call) => !call.arguments[0].mandatoryOnly));
+  }
+});
+
 test('a tight API context keeps the secret-file notice when ordinary file contents no longer fit', () => {
   const space = chat([{ kind: 'user', seq: 1, text: '字'.repeat(4000) }]);
   const files = [{ path: 'notes.md', content: 'public fixture' }, { path: '.env', content: null, sensitive: true }];

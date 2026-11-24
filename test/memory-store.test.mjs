@@ -4,7 +4,7 @@ import path from 'node:path';
 import { testInChinese as test, tempDir } from './helpers.mjs';
 import { withLanguage } from '../src/i18n.mjs';
 import { openMemory } from '../src/memory/store.mjs';
-import { tokenize } from '../src/memory/tokens.mjs';
+import { estimateTokens, tokenize } from '../src/memory/tokens.mjs';
 
 const fact = { type: 'fact', text: '演示文件存在', source: { files: ['demo.js'] } };
 const sms = { type: 'decision', origin: 'user', text: '登录用短信验证码', reason: '目标用户多数没有邮箱',
@@ -28,11 +28,111 @@ test('条目递增、只追加，派生状态和更正不回写到原行', (t) =
   assert.deepEqual([mem.get(12).status, mem.get(12).by], ['superseded', 13]);
   assert.ok(!mem.active().some((e) => e.id === 12));
   const rows = mem.entries();
-  rows[11].source.messages.pop();
+  assert.throws(() => rows[11].source.messages.pop(), TypeError);
   assert.deepEqual(openMemory(dir).get(12).source.messages, [128]);
   assert.deepEqual(mem.corrections(12), ['#13 取代 #12：登录改回短信']);
   assert.deepEqual(mem.corrections(13), []);
   assert.ok(read(dir, 'memory.md').includes(line + '〔已被 #13 取代〕'));
+});
+
+test('空快照、连续查询和本地写入复用条目与状态文件的快照', (t) => {
+  const dir = path.join(tempDir(t), 'memory'), first = openMemory(dir);
+  const reads = t.mock.method(fs, 'readFileSync');
+  assert.strictEqual(first.entries(), first.entries());
+  assert.equal(first.lastSeq, 0);
+  assert.equal(first.lastSeq, 0);
+  assert.equal(fs.existsSync(dir), false);
+  first.append([sms]);
+  first.setLastSeq(12);
+  assert.equal(first.get(1).text, sms.text);
+  assert.equal(first.lastSeq, 12);
+  assert.equal(reads.mock.callCount(), 0);
+
+  const mem = openMemory(dir);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(mem.entries().length, 1);
+    assert.equal(mem.active()[0], mem.get(1));
+    assert.equal(mem.search('短信')[0].entry.id, 1);
+    assert.match(mem.render({ layer: 1 }), /登录用短信验证码/);
+    assert.equal(mem.lastSeq, 12);
+  }
+  mem.append([fact]);
+  mem.retract(1);
+  mem.setLastSeq(15);
+  mem.compact();
+  assert.equal(mem.get(1).status, 'retracted');
+  assert.equal(mem.latestId, 3);
+  assert.equal(mem.lastSeq, 15);
+  assert.equal(mem.compactedAt, 3);
+  assert.deepEqual(reads.mock.calls.map((call) => path.basename(call.arguments[0])), ['entries.jsonl', 'state.json']);
+});
+
+test('外部追加、同长度状态改写和文件删除在下次访问可见', (t) => {
+  const dir = tempDir(t), mem = openMemory(dir);
+  const entriesFile = path.join(dir, 'entries.jsonl'), stateFile = path.join(dir, 'state.json');
+  assert.deepEqual(mem.entries(), []);
+  assert.equal(mem.lastSeq, 0);
+  const appendExternal = (id) => fs.appendFileSync(entriesFile, JSON.stringify({ ...fact, id }) + '\n');
+  appendExternal(4);
+  assert.equal(mem.get(4).text, fact.text);
+  appendExternal(7);
+  assert.equal(mem.append([sms])[0].id, 8);
+  appendExternal(10);
+  assert.equal(mem.retract(10).control.id, 11);
+  assert.deepEqual(mem.active().map((e) => e.id), [4, 7, 8]);
+
+  mem.setLastSeq(12);
+  // NTFS 上紧邻的写入可能获得相同时间戳，显式设置同一毫秒内两个不同的 mtime。
+  const second = 1700000000;
+  fs.utimesSync(stateFile, second, second + 0.0001);
+  assert.equal(mem.lastSeq, 12);
+  fs.writeFileSync(stateFile, JSON.stringify({ lastSeq: 15, compactedAt: 0 }));
+  fs.utimesSync(stateFile, second, second + 0.0007);
+  assert.equal(mem.lastSeq, 15);
+
+  fs.unlinkSync(entriesFile);
+  fs.unlinkSync(stateFile);
+  assert.deepEqual(mem.entries(), []);
+  assert.equal(mem.latestId, 0);
+  assert.equal(mem.lastSeq, 0);
+  appendExternal(2);
+  assert.equal(mem.latestId, 2);
+});
+
+test('本地写入和重开得到的快照都深冻结，并与传入的对象隔离', (t) => {
+  const mem = openMemory(tempDir(t));
+  const entry = { ...sms, source: { messages: [1], tasks: ['T3'], files: ['a.js'] }, files: ['a.js'],
+    supersedes: [], resolves: [], conflicts: [], attempt: { model: 'demo' }, proposed: { text: '提议' } };
+  mem.append([entry]);
+  entry.source.messages.push(2);
+  for (const rows of [mem.entries(), openMemory(mem.dir).entries()]) {
+    const [e] = rows;
+    assert.throws(() => rows.pop(), TypeError);
+    assert.throws(() => { e.status = 'resolved'; }, TypeError);
+    assert.throws(() => { e.source.messages = []; }, TypeError);
+    assert.throws(() => { e.attempt.model = 'other'; }, TypeError);
+    assert.throws(() => { e.proposed.text = ''; }, TypeError);
+    for (const list of [e.source.messages, e.source.tasks, e.source.files, e.files, e.topics, e.related, e.supersedes, e.resolves, e.conflicts]) {
+      assert.throws(() => list.push(3), TypeError);
+    }
+    assert.deepEqual(e.source.messages, [1]);
+  }
+  const { control } = mem.retract(1);
+  assert.throws(() => control.retracts.pop(), TypeError);
+});
+
+test('memory.md 内容相同跳过写盘，文件缺失则重建', (t) => {
+  const mem = openMemory(tempDir(t)), file = path.join(mem.dir, 'memory.md');
+  const renames = t.mock.method(fs, 'renameSync');
+  const writes = () => renames.mock.calls.filter((call) => call.arguments[1] === file).length;
+  mem.append([fact]);
+  const content = read(mem.dir, 'memory.md');
+  mem.compact();
+  assert.equal(writes(), 1);
+  fs.unlinkSync(file);
+  mem.compact();
+  assert.equal(writes(), 2);
+  assert.equal(read(mem.dir, 'memory.md'), content);
 });
 
 test('重整前第 1 层始终只在末尾追加，重整后按当时有效的条目重新开始', (t) => {
@@ -106,13 +206,17 @@ test('预算计入换行和标题，有查询保留高分，无查询保留最�
   const mem = openMemory(tempDir(t));
   mem.append(['查询短信', '更新页面', '清空记录'].map((text) => ({ ...sms, text, topics: [], related: [] })));
   const lines = mem.render({ layer: 1 }).split('\n');
-  const budget = lines[0].length;
+  const budget = estimateTokens(lines[0]);
   assert.equal(mem.render({ layer: 1, budget, query: '短信' }), lines[0]);
   assert.equal(mem.render({ layer: 1, budget }), lines[2]);
   assert.equal(mem.render({ layer: 1, budget: 1 }), '');
   const task = { id: 'T3', deps: [] };
   assert.equal(mem.render({ layer: 1, task, budget, query: '短信' }), '');
-  assert.equal(mem.render({ layer: 1, task, budget: budget + '### 你的子任务 T3\n'.length, query: '短信' }), '### 你的子任务 T3\n' + lines[0]);
+  const headed = '### 你的子任务 T3\n' + lines[0];
+  assert.equal(mem.render({ layer: 1, task, budget: estimateTokens(headed), query: '短信' }), headed);
+  const pair = ['### 你的子任务 T3', ...lines.slice(1)].join('\n');
+  assert.equal(mem.render({ layer: 1, task, budget: estimateTokens(pair) }), pair);
+  assert.ok(estimateTokens(mem.render({ layer: 1, task, budget: estimateTokens(pair) - 1 })) <= estimateTokens(pair) - 1);
 });
 
 test('中文相邻两字、英文词和罕见词权重；同分按较新的编号排', (t) => {
@@ -126,6 +230,20 @@ test('中文相邻两字、英文词和罕见词权重；同分按较新的编�
   for (const q of ['PARSER', 'api', '较少']) assert.equal(mem.search(q)[0].entry.id, 1);
   assert.deepEqual(mem.search('legacy'), []);
   assert.equal(mem.search('LEGACY', { all: true })[0].entry.status, 'superseded');
+});
+
+test('多文字分词与检索按脚本分段，归一化全角和重音，忽略单字假名助词', (t) => {
+  assert.deepEqual(tokenize('CAFE\u0301 ＡＰＩ МОДУЛЬ 데이터 かな カナ ภาษา'),
+    ['café', 'api', 'модуль', '데이', '이터', 'かな', 'カナ', 'ภา', 'าษ', 'ษา']);
+  assert.deepEqual(tokenize('データベース サーバー コード ー'), ['デー', 'ータ', 'タベ', 'ベー', 'ース', 'サー', 'ーバ', 'バー', 'コー', 'ード']);
+  assert.deepEqual(tokenize('APIの設定を保存'), ['api', '設定', '保存']);
+  assert.deepEqual(tokenize('の を に は が カ 가 ก 𐐀 甲'), ['甲']);
+  const mem = openMemory(tempDir(t));
+  mem.append(['cafe\u0301', 'データベース', '데이터', 'ＡＰＩ', 'МОДУЛЬ', '画面の設定を保存', 'ภาษา'].map((text) => ({ ...fact, text })));
+  for (const [index, query] of ['café', 'データベース', '이터', 'api', 'модуль', '設定', 'ภาษา'].entries()) {
+    assert.deepEqual(mem.search(query).map((r) => r.entry.id), [index + 1]);
+  }
+  assert.deepEqual(mem.search('の'), []);
 });
 
 test('坏行和未写完的末行可跳过，序号、状态和日志重开后保留', (t) => {
@@ -185,6 +303,7 @@ test('第四批存储：撤回控制行不撞号、两遍派生、压缩后增�
   assert.deepEqual(mem.entries().map((e) => e.id), [1, 2, 3, 4]);
   assert.equal(mem.get(5), undefined);
   assert.equal(mem.render({ layer: 3, ids: [5] }), '');
+  assert.deepEqual(mem.lines([4, 5, 999, 1, 4]), [4, 1, 4].map((id) => mem.render({ layer: 3, ids: [id] }).split('\n')[0]));
   // 撤回取代链顶层 #2 后，#1 仍保持 superseded（不复活旧 L1）
   assert.equal(mem.get(1).status, 'superseded');
   assert.equal(mem.get(2).status, 'retracted');
@@ -210,7 +329,8 @@ test('第四批存储：撤回控制行不撞号、两遍派生、压缩后增�
   ]);
   const fullL1 = m2.render({ layer: 1 });
   assert.ok(fullL1.includes('#1 [') && fullL1.includes('#2 取代 #1'));
-  const tight = m2.renderWithIds({ layer: 1, budget: fullL1.split('\n')[0].length + 5, query: '旧约束关键词' });
+  assert.equal(m2.renderWithIds({ layer: 1, budget: estimateTokens(fullL1) }).text, fullL1);
+  const tight = m2.renderWithIds({ layer: 1, budget: estimateTokens(fullL1.split('\n')[0]) + 5, query: '旧约束关键词' });
   assert.ok(!tight.text.includes('#1 ['), '裁剪时不得发出失效的 #1');
   assert.ok(tight.text.includes('#2 ['), '裁剪时应保留当前有效的 #2');
   // workerRows 四段保底 + attempt 试错与非前置 result 路径匹配 + memory.md 文件索引
@@ -229,9 +349,9 @@ test('第四批存储：撤回控制行不撞号、两遍派生、压缩后增�
   assert.match(wView, /### 相关[\s\S]*#3 \[试过走不通·gpt-5\][\s\S]*#4 \[任务结果\]/);
   assert.ok(!wView.includes('#6'), '其他 scope 的条目不得串入 T3');
   // 工作者超预算时优先保第 1 段硬约束，即使 query 命中第 4 段
-  const wSmall = m3.render({ layer: 1, task: { id: 'T3', deps: [], files: ['src/login.js'], text: '缓存策略失败' }, budget: 180, query: '缓存策略失败' });
-  assert.match(wSmall, /### 全员都要遵守/);
-  assert.ok(wSmall.includes('#1 ['));
+  const mandatory = wView.split('\n### 相关')[0];
+  const wSmall = m3.render({ layer: 1, task: { id: 'T3', deps: [], files: ['src/login.js'], text: '缓存策略失败' }, budget: estimateTokens(mandatory), query: '缓存策略失败' });
+  assert.equal(wSmall, mandatory);
   // 文件索引只在 memory.md，不在第 2 层提示
   assert.ok(!m3.render({ layer: 2 }).includes('### 文件'));
   assert.ok(read(dir3, 'memory.md').includes('### 文件\n- src/login.js：#3、#4'));

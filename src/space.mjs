@@ -357,12 +357,13 @@ export class Space extends EventEmitter {
     const d = this.data;
     const last = [...d.messages].reverse().find((m) => (m.text || m.attachments?.length) && m.kind !== 'import');
     const r = this.run?.data;
+    const memoryAskCount = this.memoryAskCount;
     return {
       id: d.id, kind: d.kind, title: d.title, updatedAt: d.updatedAt,
       running: this.running || (!!r && !r.closed && ['planning', 'executing', 'summarizing'].includes(r.status) && !r.paused && !r.hold) || !!this.run?.thinking,
       waiting: this.approvals.size > 0,
-      needsYou: runNeedsUser(r) || this.memoryAskCount > 0,
-      memoryAskCount: this.memoryAskCount,
+      needsYou: runNeedsUser(r) || memoryAskCount > 0,
+      memoryAskCount,
       finished: !!r?.closed,
       lastAt: last?.ts || null,
       members: d.members.map((m) => ({ name: m.name, color: m.color, engine: m.engine })),

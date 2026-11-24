@@ -1,10 +1,10 @@
 import { t as tr } from '../i18n.mjs';
 import { escapeTags, visible, attachmentText } from '../prompts.mjs';
-import { estimateTokens, contextWindowFor } from '../context.mjs';
+import { contextWindowFor } from '../context.mjs';
 import { runAgentTurn } from '../turn-runner.mjs';
 import { resolveTurnAccess } from '../access.mjs';
 import { check, normalizeOrganizerResult, normPath } from './rules.mjs';
-import { tokenize } from './tokens.mjs';
+import { tokenize, unroundedTokens } from './tokens.mjs';
 
 const escapeRecord = (s) => escapeTags(s).replace(/<(\s*\/?\s*)(交接说明|handoff)(?=[\s>/]|$)/gi, '＜$1$2');
 const kinds = ['user', 'ai', 'summary', 'task', 'import'];
@@ -175,17 +175,13 @@ export function existingMemory(memory, { maxTokens = 12000, query = '' } = {}) {
   let used = 0;
   const addSection = (text) => {
     if (!text) return false;
-    const cost = estimateTokens(text);
-    if (used + cost > maxTokens) return false;
+    const cost = unroundedTokens((sections.length ? '\n' : '') + text);
+    if (Math.ceil(used + cost) > maxTokens) return false;
     sections.push(text);
     used += cost;
     return true;
   };
-  let l1 = memory.render({ layer: 1 });
-  if (l1 && estimateTokens(l1) > maxTokens) {
-    l1 = memory.render({ layer: 1, budget: Math.max(200, maxTokens * 2), query });
-  }
-  if (l1) { sections.push(l1); used += estimateTokens(l1); }
+  addSection(memory.render({ layer: 1, budget: maxTokens, query }));
 
   const active = memory.active();
   const openIds = active.filter((e) => ['disagreement', 'question', 'proposal'].includes(e.type)).map((e) => e.id);
@@ -197,28 +193,18 @@ export function existingMemory(memory, { maxTokens = 12000, query = '' } = {}) {
   } else {
     orderedFactIds = [...factCandidates].sort((a, b) => b.id - a.id).map((e) => e.id);
   }
-  const dir = memory.render({ layer: 2 });
-  const dirTokens = dir ? estimateTokens(dir) : 0;
-  const reserveDir = dir && used + dirTokens <= maxTokens ? dirTokens : 0;
-  const lines = [];
-  for (const id of [...openIds, ...orderedFactIds]) {
-    const line = memory.render({ layer: 3, ids: [id] }).split('\n').find((l) => /^#\d+ \[/.test(l));
-    if (!line) continue;
-    const cost = estimateTokens(line) + 1;
-    if (used + reserveDir + cost > maxTokens) break;
-    lines.push(line);
-    used += cost;
+  addSection(memory.render({ layer: 2 }));
+  for (const line of memory.lines([...openIds, ...orderedFactIds])) {
+    if (!addSection(line)) break;
   }
-  if (dir && used + dirTokens <= maxTokens) sections.push(dir);
-  sections.push(...lines);
-  return sections.filter(Boolean).join('\n');
+  return sections.join('\n');
 }
 
 export function recordApprovedResults(memory, tasks, ctx = context([], freezeTasks(tasks)), record = { added: [], rejected: [], notes: [] }) {
-  const recorded = new Set(memory.entries().filter((e) => e.type === 'result')
+  const working = memory.entries().map((e) => ({ ...e }));
+  const recorded = new Set(working.filter((e) => e.type === 'result')
     .flatMap((e) => (e.source.tasks || []).filter((ref) => ref.startsWith(e.task + '/'))));
   const accepted = [];
-  const working = memory.entries().slice();
   let nextId = memory.latestId;
   for (const task of tasks) {
     const op = resultOp(task);
@@ -287,7 +273,7 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
       if (!result) record.error = tr('整理结果不是有效的 JSON');
       else {
         // 批内使用同一内存快照顺序校验并一次性同步追加，整批只重写一次 memory.md。
-        const working = memory.entries().slice();
+        const working = memory.entries().map((e) => ({ ...e }));
         let nextId = memory.latestId;
         const accepted = [];
         for (const op of result.ops) {
