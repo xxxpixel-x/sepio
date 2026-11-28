@@ -8,11 +8,13 @@ import { checkImports, importHtml, openImportModal, replaceImport } from './impo
 import { trackNoteView } from './notes.js';
 import { mountParticles } from './particles.js';
 import { onRightbarChange, rightbarAlert, rightbarOpen, setRightbarSpace, toggleRightbar } from './rightbar.js';
-import { refreshSpacesSoon, renderSpaceList } from './sidebar.js';
+import { refreshSpacesSoon, renderSpaceList, setSpaceArchived } from './sidebar.js';
 import { effortChoices, effortSelect, modelChoices, openSpaceSettings } from './space-form.js';
-import { coordinatorText, decisionHtml, onRunEvent, renderTaskSpace, summaryCardHtml, taskStatusText } from './tasks.js';
+import { coordinatorText, decisionHtml, onRunEvent, openRoundModal, renderTaskSpace, roundHistoryHtml, summaryCardHtml, taskStatusText } from './tasks.js';
+import { refreshBacklog } from './backlog.js';
+import { onThreadEvent, threadCardHtml } from './threads.js';
 import { pickBoxHtml, renderSelectBar, startPicking } from './transfer.js';
-import { $, $$, ACT_ICON, ICON, api, avatarHtml, clock, engineOf, errHtml, esc, localizeActivity, md, state, store, toast, tr } from './util.js';
+import { $, $$, ACT_ICON, ICON, api, avatarHtml, changeCountsHtml, clock, engineOf, errHtml, esc, localizeActivity, md, state, store, toast, tr } from './util.js';
 
 // ---------------- 空间视图 ----------------
 export function closeStream() { if (state.es) { state.es.close(); state.es = null; } }
@@ -133,7 +135,23 @@ function handleEvent(ev) {
       refreshSpacesSoon();
       break;
     case 'run':
-      onRunEvent(ev.run);
+      onRunEvent(ev.run, ev.taskSettings);
+      break;
+    case 'thread':
+      if (sp?.kind === 'task') {
+        onThreadEvent(sp, ev);
+        if (ev.event.type === 'state' || ev.event.type === 'update') {
+          renderMembersBar();
+          refreshSpacesSoon();
+        }
+      }
+      break;
+    case 'backlog':
+      if (sp?.kind === 'task') {
+        sp.backlog = ev.items;
+        refreshBacklog(sp, true);
+        for (const m of sp.messages) if (m.decision?.type === 'idea') updateMessage(m);
+      }
       break;
     case 'approval': {
       const m = findMsg(ev.id);
@@ -181,42 +199,47 @@ function renderSpace() {
   renderHeader();
   renderMembersBar();
   const box = $('#messages');
-  box.innerHTML = (sp.kind === 'task' ? '<div id="taskIntro"></div>' : '') + '<div id="recapSlot" hidden></div>';
+  const shown = sp.messages.filter((m) => !hiddenMessage(m));
+  const expanded = new Set($$('details[data-history-round][open]', box).map(el => el.dataset.historyRound));
+  box.innerHTML = (sp.kind === 'task' ? roundHistoryHtml(sp, shown, expanded) + '<div id="taskIntro"></div>' : '') + '<div id="recapSlot" hidden></div>';
   syncRecapSlot(sp);
   box.classList.toggle('selecting', !!state.picking);
-  const shown = sp.messages.filter((m) => !hiddenMessage(m));
-  for (const m of shown) box.insertAdjacentHTML('beforeend', messageHtml(m));
+  for (const m of shown) {
+    if (sp.kind !== 'task' || (m.roundId || sp.runs[0]?.id) === sp.run?.id) box.insertAdjacentHTML('beforeend', messageHtml(m));
+  }
   renderTaskSpace();
   renderComposer();
   box.scrollTop = box.scrollHeight;
   syncThinking();
   renderSpaceList();
   setRightbarSpace(sp);
+  refreshBacklog(sp);
   checkImports();
 }
 
 const CHAT_PLACEHOLDER = tr('说点什么，@名字 点名');
 const SOLO_PLACEHOLDER = tr('说点什么');
+export const chatPlaceholder = solo => solo ? SOLO_PLACEHOLDER : CHAT_PLACEHOLDER;
 /** 只有一个成员的聊天空间：单人聊天（不轮流，不需要「继续讨论」和 @）。 */
 const isSolo = (sp) => sp?.kind !== 'task' && sp?.members.length === 1;
 const TASK_PLACEHOLDER = tr('和协调者说：补充要求、改做法、问进展');
-/** 输入框：聊天空间发给大家；任务空间发给协调者；结束了的任务空间换成一条说明。 */
+/** 空闲时仍能和协调者说话，归档时只显示恢复入口。 */
 export function renderComposer() {
   const sp = state.space;
   if (!sp) return;
-  const ended = sp.kind === 'task' && !!sp.run?.closed;
+  const idle = sp.kind === 'task' && !!sp.run?.closed;
   const picking = !!state.picking;
-  $('.composer-box').hidden = ended || picking;
-  $('#endedBar').hidden = !ended;
+  $('.composer-box').hidden = !!sp.archived || picking;
+  $('#endedBar').hidden = !sp.archived && !idle;
   $('#selectBar').hidden = !picking;
   if (picking) renderSelectBar();
-  if (ended) {
-    $('#endedBar').innerHTML = `<span>${tr('这个任务已经结束，只能查看')}</span>
-      <button class="btn sm" type="button" data-act="again">${ICON.plus}${tr('再开一个类似的任务')}</button>`;
+  if (sp.archived || idle) {
+    $('#endedBar').innerHTML = sp.archived ? `<span>${tr('空间已归档')}</span><button class="btn sm" type="button" data-act="restore">${tr('恢复空间')}</button>`
+      : `<span>${tr('空闲')}</span><button class="btn sm" type="button" data-act="again">${ICON.plus}${tr('开新一轮')}</button>`;
   }
   renderAttachments();
   renderOnlyTag();
-  input.placeholder = sp.kind === 'task' ? TASK_PLACEHOLDER : isSolo(sp) ? SOLO_PLACEHOLDER : CHAT_PLACEHOLDER;
+  input.placeholder = idle ? tr('说说下一轮想做什么，或问问协调者') : sp.kind === 'task' ? TASK_PLACEHOLDER : chatPlaceholder(isSolo(sp));
 }
 
 // ---- 只问某个人：成员菜单里选「只问 TA」，输入框上方出现可以取消的小标记，发出这一条后自动取消 ----
@@ -253,9 +276,8 @@ export function renderHeader() {
   const btns = task ? [] : sp.running
     ? [['stop', tr('停止')], ...(sp.speaking ? [['skip', tr('跳过当前')]] : [])]
     : isSolo(sp) ? [] : [['continue', tr('继续讨论')]];
-  const ended = task && !!sp.run?.closed;
   const side = rightbarOpen();
-  const icons = [...(ended ? [] : [['import', tr('导入对话')]]), ['settings', task ? tr('任务空间设置') : tr('空间设置')], ['export', tr('导出')], ['panel', side ? tr('收起侧栏') : tr('展开侧栏'), side, !side && rightbarAlert()]];
+  const icons = [...(sp.archived ? [] : [['import', tr('导入对话')], ['settings', task ? tr('任务空间设置') : tr('空间设置')]]), ['export', tr('导出')], ['panel', side ? tr('收起侧栏') : tr('展开侧栏'), side, !side && rightbarAlert()]];
   $('#spaceActions').innerHTML = btns.map(([a, l]) => `<button type="button" class="btn sm ${a === 'stop' ? 'danger' : ''}" data-act="${a}">${l}</button>`).join('')
     + icons.map(([a, l, on, dot]) => `<button type="button" class="icon-btn ${on ? 'on' : ''} ${dot ? 'has-dot' : ''}" data-act="${a}" title="${l}" aria-label="${l}" ${a === 'panel' ? `aria-expanded="${!!on}"` : ''}>${ICON[a]}</button>`).join('');
 
@@ -278,9 +300,13 @@ onEnginesChange(refreshMemberViews);
 export function renderMembersBar() {
   const sp = state.space;
   const speaking = sp.speaking && findMsg(sp.speaking);
-  const coord = sp.kind === 'task' ? sp.run?.coordinatorId : null;
+  const coord = sp.kind === 'task' ? (sp.taskSettings?.coordinatorId || sp.run?.coordinatorId) : null;
   // 任务空间里正在干活的成员（协调者在判断、子任务进行中）
   const busy = new Set(sp.kind === 'task' && sp.run ? [...sp.run.tasks.filter((t) => t.status === 'running').map((t) => t.assigneeId), ...(sp.run.thinking || ['planning', 'summarizing'].includes(sp.run.status) ? [coord] : [])] : []);
+  for (const thread of sp.threads || []) {
+    if (thread.concluding) busy.add(thread.concluding);
+    if (thread.speaking) busy.add(thread.messages.find(m => m.id === thread.speaking)?.memberId);
+  }
   $('#membersBar').innerHTML = sp.members.map((m) => {
     const e = engineOf(m.engine);
     const ok = !e || (m.source ? e.status?.available !== false : e.status?.ready !== false);
@@ -426,6 +452,7 @@ function userMeta(m) {
 }
 
 export function messageHtml(m) {
+  if (m.kind === 'thread') return threadCardHtml(m);
   if (m.kind === 'import') return importHtml(m);
   if (m.kind === 'summary') return summaryCardHtml(m);
   const pick = transferable(m) ? pickBoxHtml(m) : '';
@@ -450,12 +477,12 @@ export function messageHtml(m) {
   if (m.model) meta.push(m.model);
   const last = m.activities?.[m.activities.length - 1];
   // 协调者的判断：回复后面那段 JSON 只给软件看，不显示
-  const text = m.replyTo ? coordinatorText(m.text, m.streaming) : m.text;
+  const text = m.replyTo && (m.streaming || !m.decision) ? coordinatorText(m.text, true) : m.text;
   let body;
   // 还没吐字：粒子占位（开始输出就换成正文）
   if (m.streaming && !text) body = `<div class="think"><span class="think-art"></span><span class="think-label">${esc(last ? localizeActivity(last.label) : tr('思考中'))}</span></div>`;
   else body = text ? `<div class="md ${m.streaming ? 'cursor' : ''}">${md(text)}</div>` : '';
-  const changes = m.changes?.length ? `<div class="changes">${m.changes.map((c) => `<button type="button" class="change-chip" data-change="${c.id}">${ICON.file}${esc(c.path)} ${c.created ? `<span class="plus">${tr('新建')}</span>` : c.deleted ? `<span class="minus">${tr('删除')}</span>` : `<span class="plus">+${c.added}</span><span class="minus">−${c.removed}</span>`}</button>`).join('')}</div>` : '';
+  const changes = m.changes?.length ? `<div class="changes">${m.changes.map((c) => `<button type="button" class="change-chip" data-change="${c.id}">${ICON.file}${esc(c.path)} ${c.created ? `<span class="plus">${tr('新建')}</span>` : c.deleted ? `<span class="minus">${tr('删除')}</span>` : changeCountsHtml(c)}</button>`).join('')}</div>` : '';
   return `<div class="msg ai ${m.error ? 'error' : ''} ${pick ? 'pickable' : ''}" id="m-${m.id}" data-seq="${esc(m.seq)}" style="--c:${color}">${pick}
     ${avatarHtml(mem?.engine || m.engine, m.name, m.model || mem?.model)}
     <div class="msg-main">${imageNote}
@@ -463,7 +490,7 @@ export function messageHtml(m) {
       <div class="msg-body">${activitiesHtml(m.activities, m.streaming)}${approvalsHtml(m)}${body}
         ${m.interrupted ? `<div class="note">${tr('（发言被中断）')}</div>` : ''}
         ${m.note ? `<div class="note">${esc(m.note)}</div>` : ''}
-        ${m.error ? errHtml(m.error) : ''}${changes}${actions}</div>
+        ${m.error && m.decision?.type !== 'answer' ? errHtml(m.error) : ''}${changes}${actions}</div>
       ${m.decision ? decisionHtml(m) : ''}
     </div></div>`;
 }
@@ -541,7 +568,7 @@ $('#spaceActions').addEventListener('click', async (e) => {
 });
 $('#membersBar').addEventListener('click', (e) => {
   const p = e.target.closest('.person');
-  if (!p || !state.space) return;
+  if (!p || !state.space || state.space.archived) return;
   if (popMember === p.dataset.id) hideMemberPop(); else openMemberPop(p);
 });
 $('#membersBar').addEventListener('scroll', hideMemberPop);
@@ -561,15 +588,19 @@ onRightbarChange(() => { if (state.space) renderHeader(); });
 export const input = $('#input');
 const autosize = () => { input.style.height = 'auto'; input.style.height = `${Math.min(180, input.scrollHeight + 2)}px`; };
 input.addEventListener('input', autosize);
+export function sendOnEnter(e, submit) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
+}
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && onlyMember()) { setOnly(null); return; }
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+  sendOnEnter(e, sendMessage);
 });
-$('#sendBtn').addEventListener('click', send);
+$('#sendBtn').addEventListener('click', sendMessage);
 $('#endedBar').addEventListener('click', (e) => {
-  if (e.target.closest('[data-act=again]')) import('./space-form.js').then((f) => f.openSimilarTask(state.space));
+  if (e.target.closest('[data-act=again]')) openRoundModal(state.space);
+  if (e.target.closest('[data-act=restore]')) setSpaceArchived(state.space.id, false);
 });
-async function send() {
+export async function sendMessage() {
   const text = input.value.trim();
   const id = state.space?.id;
   if (!id) return;

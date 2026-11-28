@@ -107,12 +107,20 @@ export async function api(path, opts = {}) {
   if (!res.ok) throw Object.assign(new Error(data?.error || tr('请求失败（{0}）', [res.status])), { status: res.status, conflict: data?.conflict, data });
   return data;
 }
-export function toast(text, level = 'info') {
+export function toast(text, level = 'info', action) {
   const el = document.createElement('div');
   el.className = `toast ${level}`;
   el.textContent = text;
+  if (action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn sm';
+    button.textContent = action.label;
+    button.onclick = action.click;
+    el.append(' ', button);
+  }
   $('#toasts').appendChild(el);
-  setTimeout(() => el.remove(), level === 'error' ? 10000 : 3500);
+  setTimeout(() => el.remove(), action || level === 'error' ? 10000 : 3500);
 }
 export function store(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); return true; } catch { return false; } }
 export function load(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } }
@@ -125,6 +133,7 @@ export function relTime(ts) {
 }
 export const clock = (ts) => new Date(ts).toLocaleTimeString(getLanguage(), { hour: '2-digit', minute: '2-digit', hour12: false });
 export const sizeText = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+export const changeCountsHtml = (c) => c.sensitive ? '' : `<span class="plus">+${esc(c.added)}</span> <span class="minus">−${esc(c.removed)}</span>`;
 export const engineOf = (id) => state.engines.find((e) => e.id === id);
 // 没装就不出现的 AI（Gemini CLI）。已经在用它的成员照常显示。
 export const shownEngines = () => state.engines.filter((e) => !e.hideWhenMissing || e.status?.available);
@@ -151,6 +160,17 @@ export function markHtml(engineId, color, hint) {
   const k = logoKey(engineId, hint);
   return k ? logoHtml(k) : `<span class="swatch" style="--c:${color}"></span>`;
 }
+
+// 去掉 Markdown 符号，只留文字（用于一行预览）
+export const plainPreview = (s) => String(s)
+  .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+  .replace(/(\*\*|__)(.+?)\1/g, '$2')
+  .replace(/\*([^*\n]+)\*/g, '$1')
+  .replace(/`/g, '')
+  .replace(/(^|[：:\s])#{1,6}\s+/g, '$1')
+  .replace(/^\s*(#{1,6}|>|[-*•]|\d+[.)、])\s*/gm, '')
+  .replace(/\s+/g, ' ')
+  .trim();
 
 // 简洁、安全的 Markdown 渲染（先转义再加格式）
 export function md(src) {

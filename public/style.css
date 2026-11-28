@@ -695,6 +695,25 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .assume li.def::before { background: var(--butter); }
 .ph-assume { padding: var(--sp-3) var(--sp-4) 0; border-bottom: 1px solid var(--border); }
 .plan-msgs { margin: 0; }
+.round-divider, .round-history {
+  max-width: var(--col); margin: 0 auto var(--sp-4); color: var(--text-2); font-size: var(--fs-sm);
+}
+.round-divider, .round-history > summary, .archived-space {
+  display: flex; align-items: center; gap: var(--sp-2);
+}
+.round-divider::after, .round-history > summary::after {
+  content: ''; flex: 1; border-top: thin solid var(--border);
+}
+.round-history > summary { cursor: pointer; }
+.round-history > summary::before { content: '▸'; color: var(--muted); }
+.round-history[open] > summary::before { content: '▾'; }
+.round-history > summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.round-history > summary small { flex-shrink: 0; color: var(--muted); }
+.past-intro { display: grid; gap: var(--sp-3); margin: var(--sp-4) 0; }
+.round-picker { padding: var(--sp-3); }
+.round-picker select { width: 100%; }
+.archived-space .space-item { flex: 1; min-width: 0; }
+.space-menu [data-space-archive] { color: var(--text); }
 .plan-msgs .msg { max-width: none; }
 
 /* 消息上的小动作、挑选 */
@@ -724,6 +743,39 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 /* 协调者的判断卡片：左边一条细线，像会议纪要里的批注 */
 .decision { margin-top: 8px; padding: 8px 12px 8px 16px; border-left: 2px solid var(--border-strong); font-size: 13px; display: flex; flex-direction: column; gap: 8px; max-width: 100%; }
 .decision.change { border-left-color: var(--signal-dot); }
+.decision > [data-tact="decision-redo"] { align-self: start; }
+.idea-panel { display: grid; gap: var(--sp-3); padding: var(--sp-3); }
+.idea-add, .idea-actions, .idea-row label { display: flex; align-items: baseline; gap: var(--sp-2); }
+.idea-add { align-items: center; }
+.idea-add input { flex: 1; min-width: 0; }
+.idea-actions { flex-wrap: wrap; }
+.idea-row { display: grid; gap: var(--sp-1); padding-block: var(--sp-3); border-block-end: thin solid var(--border); overflow-wrap: anywhere; }
+.idea-row:focus { outline: thin solid var(--brand-text); outline-offset: var(--sp-1); }
+.idea-row label { white-space: pre-wrap; font-size: var(--fs-sm); }
+.idea-row small, .idea-panel summary { color: var(--muted); font-size: var(--fs-xs); }
+.idea-panel summary { cursor: pointer; }
+.idea-panel [data-idea="batch"] { justify-self: start; }
+
+.thread-card, .thread-panel, .thread-input, .thread-actions { display: grid; gap: var(--sp-2); min-width: 0; }
+.thread-card { grid-column: 1 / -1; width: 100%; text-align: start; padding: var(--sp-3) var(--sp-4); border: thin solid var(--border); border-radius: var(--r-lg); background: var(--panel); color: var(--text); }
+.thread-card:hover { border-color: var(--border-strong); background: var(--hover); }
+.thread-title, .thread-panel nav, .thread-idea { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.thread-title b, .thread-preview, .thread-panel .btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-dot { flex: none; width: var(--sp-2); height: var(--sp-2); border-radius: 50%; background: var(--info); }
+.thread-preview, .thread-panel summary { color: var(--text-2); font-size: var(--fs-sm); }
+.thread-panel { padding: var(--sp-3); gap: var(--sp-4); }
+.thread-panel nav { flex-wrap: wrap; }
+.thread-panel nav details { width: 100%; }
+.thread-panel nav .btn { max-width: 100%; }
+.thread-panel nav [aria-pressed="true"] { background: var(--accent-weak); }
+.thread-panel summary { cursor: pointer; }
+.thread-panel h3 { margin: 0; font-size: var(--fs-lg); overflow-wrap: anywhere; }
+.thread-reference, .thread-log, .thread-input, .thread-actions { margin-top: var(--sp-3); }
+.thread-log { max-height: 45vh; overflow-y: auto; overflow-wrap: anywhere; }
+.thread-log .msg { margin-block: var(--sp-3); }
+.thread-input textarea, .thread-idea textarea { width: 100%; min-width: 0; }
+.thread-members { border: 0; padding: 0; margin: var(--sp-3) 0 0; }
+.thread-idea + .thread-idea { margin-top: var(--sp-2); }
 .dc-head { font-weight: 500; }
 .dc-why { color: var(--muted); }
 .dc-sec { display: flex; flex-direction: column; gap: 4px; }
@@ -859,3 +911,21 @@ button.tref:hover { text-decoration: underline; text-underline-offset: 3px; }
   .conn-fields { grid-template-columns: 1fr; }
   .conn-detail { padding-left: var(--sp-4); }
 }
+.plan-card .field, .criteria, .verify-item { margin-block: var(--sp-2); }
+.plan-card .field, .plan-card[data-stop] { display: grid; gap: var(--sp-2); }
+.plan-card code, .attempt code, .verify-item { overflow-wrap: anywhere; }
+.role-fields, .dispute-item { display: grid; gap: var(--sp-2); }
+/* 四行共用一列标签，控件左边对齐 */
+.role-fields { grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--sp-4); }
+.role-row { display: contents; }
+.role-row > span { align-self: baseline; padding-top: var(--sp-2); }
+.role-row summary { cursor: pointer; padding: var(--sp-2); border: thin solid var(--border-strong); border-radius: var(--r-md); background: var(--panel); }
+.role-row .check-row { margin: var(--sp-2); }
+.dispute-item { min-width: 0; margin: var(--sp-2) 0; padding: var(--sp-3); border: thin solid var(--border); border-radius: var(--r-md); }
+.dispute-item legend { padding-inline: var(--sp-1); font-weight: bold; }
+.dispute-side { display: flex; align-items: baseline; gap: var(--sp-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dispute-side small { display: block; color: var(--text-2); font-size: var(--fs-sm); }
+.review-phase { font-size: var(--fs-sm); color: var(--text-2); margin-block: var(--sp-3) var(--sp-1); }
+.plan-edits { margin-block: var(--sp-1) var(--sp-3); color: var(--text-2); overflow-wrap: anywhere; }
+.st.verifying { color: var(--info); }
+.dot.verifying { background: var(--info); }

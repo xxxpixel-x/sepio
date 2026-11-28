@@ -1,5 +1,11 @@
 // 从空间里的聊天和任务记录读取每轮用量，供成员标签、上下文面板和后续优化使用。
 
+export const QUOTA_WARN = 80;
+export function quotaNearLimit(usage, now = Date.now()) {
+  const q = usage?.quota;
+  return Number.isFinite(q?.usedPct) && q.usedPct >= QUOTA_WARN && !(Number.isFinite(q.resetsAt) && q.resetsAt <= now);
+}
+
 /** 遍历空间里所有能归到成员名下的用量记录。 */
 export function records(spaceData) {
   const result = [];
@@ -13,6 +19,7 @@ export function records(spaceData) {
     for (const msg of run?.planning?.messages ?? []) add(msg, msg?.ts);
     for (const task of run?.tasks ?? []) {
       for (const attempt of task?.attempts ?? []) add(attempt, attempt?.startedAt, task.assigneeId);
+      for (const v of task?.verify ?? []) add(v, v.at);
     }
     add(run?.summary, run?.finishedAt ?? run?.updatedAt, run?.coordinatorId);
   }

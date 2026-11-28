@@ -171,34 +171,44 @@ export function createExtensionsManager({
     const fields = transport === 'stdio' ? { command: v.command, args: v.args ?? [] } : { url: webUrl(v.url) };
     if (transport === 'stdio' ? typeof fields.command !== 'string' || !fields.command.trim() || !Array.isArray(fields.args) || !fields.args.every(a => typeof a === 'string')
         : transport !== 'http' || !fields.url) invalid();
-    const declared = v.secretKeys ?? [];
+    const declared = input.secretKeys ?? known?.secretKeys ?? [];
+    const oldArgs = old.args ?? [];
     const sameTarget = old.id && old.transport === transport && (transport === 'stdio'
-      ? old.command === fields.command : new URL(old.url).origin === new URL(fields.url).origin);
+      ? old.command === fields.command && Array.isArray(oldArgs) && oldArgs.length === fields.args.length && fields.args.every((arg, i) => arg === oldArgs[i])
+      : new URL(old.url).origin === new URL(fields.url).origin);
     if (!Array.isArray(declared) || !declared.every(k => typeof k === 'string')) invalid();
-    const envKeys = known?.envKeys ?? input.envKeys ?? [];
-    if (!Array.isArray(envKeys)) invalid();
-    const secrets = new Set([...(old.secretKeys || []), ...declared, ...envKeys.filter(k => k.secret).map(k => k.key),
-      ...Object.keys(input.headers || known?.headers || {}), ...Object.keys(input.env || {}).filter(sensitive)]);
+    const envKeys = known?.envKeys ?? input.envKeys ?? old.envKeys ?? [];
+    if (!Array.isArray(envKeys) || !envKeys.every(k => typeof k?.key === 'string')) invalid();
+    const secrets = new Set([...(sameTarget ? old.secretKeys || [] : []), ...declared]);
     const maps = {};
     for (const field of ['env','headers']) {
       const previous = sameTarget ? old[field] || {} : {};
       const patch = input[field] ?? (old.id ? {} : known?.[field] || {});
       if (typeof patch !== 'object' || Array.isArray(patch)) invalid();
-      const entries = new Map(Object.entries(previous));
+      const entries = { ...previous };
       for (const [k, val] of Object.entries(patch)) {
         if (!/^[\w.-]{1,128}$/.test(k) || Object.hasOwn(Object.prototype,k)) invalid();
         if (val === undefined) continue;
         if (typeof val !== 'string') invalid();
-        if (field === 'headers' || sensitive(k)) secrets.add(k);
-        if (val === '') entries.delete(k);
-        else entries.set(k, secrets.has(k) ? protect(val) : val);
+        if (val === '') delete entries[k];
+        else entries[k] = val;
       }
-      for (const [k, val] of entries) if (secrets.has(k) && !old.secretKeys?.includes(k) && patch[k] === undefined) entries.set(k, protect(val));
-      maps[field] = Object.fromEntries(entries);
+      for (const k of Object.keys(entries)) {
+        if (field === 'headers' || sensitive(k) || envKeys.some(spec => spec.key === k && spec.secret)) secrets.add(k);
+      }
+      maps[field] = entries;
     }
-    for (const k of envKeys) if (!old.id && k.required && !(Object.hasOwn(maps.env,k.key) || Object.hasOwn(maps.headers,k.key))) throw new Error(tr('请填写 {0}', [k.key]));
+    for (const k of envKeys) if (!sameTarget && k.required && !(Object.hasOwn(maps.env,k.key) || Object.hasOwn(maps.headers,k.key))) throw new Error(tr('请填写 {0}', [k.key]));
+    for (const [field, entries] of Object.entries(maps)) {
+      for (const [k, val] of Object.entries(entries)) {
+        const alreadyProtected = sameTarget && old.secretKeys?.includes(k) && input[field]?.[k] === undefined;
+        if (secrets.has(k) && !alreadyProtected) entries[k] = protect(val);
+      }
+    }
     return { id, name: String(v.name || id), description: String(v.description ?? known?.summary?.[getLanguage()] ?? ''),
-      mode, transport, ...fields, ...maps, secretKeys: [...secrets], source: webUrl(v.source || known?.sourceUrl), installedAt: old.installedAt || Date.now() };
+      mode, transport, ...fields, ...maps, secretKeys: [...secrets],
+      ...(envKeys.length && { envKeys: envKeys.map(k => ({ key: k.key, required: !!k.required, secret: !!k.secret })) }),
+      source: webUrl(v.source || known?.sourceUrl), installedAt: old.installedAt || Date.now() };
   }
   function installMcp(input) {
     const id = safeId(input.id || input.name);

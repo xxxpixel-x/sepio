@@ -16,18 +16,22 @@ function mcpEditor(server = {}) {
       + `<label><input type="checkbox" name="clear${i}"> ${esc(tr('清除 {0}',[key]))}</label>`).join('')
     + '<fieldset><legend>' + tr('添加密钥') + '</legend><div data-keys></div>' + button('key',tr('添加一行')) + '</fieldset>',
   f => {
-    const env = {}, headers = {}, secretKeys = new Set(server.secretKeys || []);
-    for (const [i,{group,key}] of vars.entries()) {
+    const env = {}, headers = {}, secretKeys = new Set();
+    for (const [i,{group,key,v: previous}] of vars.entries()) {
       const v = value(f,'var' + i);
-      if (v || f.elements['clear' + i].checked) (group === 'env' ? env : headers)[key] = f.elements['clear' + i].checked ? '' : v;
+      const clear = f.elements['clear' + i].checked;
+      if (v || clear) (group === 'env' ? env : headers)[key] = clear ? '' : v;
+      if (v && !clear && typeof previous !== 'string') secretKeys.add(key);
     }
     for (const row of f.querySelectorAll('[data-key-row]')) {
       const key = $('input',row).value.trim(); if (!key) continue;
       ($('select',row).value === 'env' ? env : headers)[key] = $('[type=password]',row).value;
       secretKeys.add(key);
     }
+    const args = f.elements.args;
+    const launchArgs = args.value === args.defaultValue ? server.args ?? [] : args.value ? args.value.split('\n') : [];
     const body = { name: value(f,'name'), transport: value(f,'transport'), mode: value(f,'mode'), env, headers, secretKeys: [...secretKeys],
-      ...(value(f,'transport') === 'http' ? { url: value(f,'url') } : { command: value(f,'command'), args: value(f,'args').split('\n').filter(Boolean) }) };
+      ...(value(f,'transport') === 'http' ? { url: value(f,'url') } : { command: value(f,'command'), args: launchArgs }) };
     return existing ? lib('mcp/' + server.id,'PATCH',body) : lib('mcp/install','POST',{ ...body,id: value(f,'id') });
   }, { init(f) {
     const toggle = () => { $('[data-stdio]',f).hidden = value(f,'transport') !== 'stdio'; $('[data-http]',f).hidden = !($('[data-stdio]',f).hidden); };

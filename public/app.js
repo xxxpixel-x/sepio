@@ -3,7 +3,7 @@ import { leaveSpace, openSpace, showWelcome } from './js/chat.js';
 import { onEnginesChange, refreshEngines } from './js/engines.js';
 import { hidePage, pageRoute, setReturnHash, showPage } from './js/pages.js';
 import { applyTheme, refreshSpaces, refreshSpacesSoon, renderSideFoot, renderSpaceList } from './js/sidebar.js';
-import { $, load, state, store, toast, tr } from './js/util.js';
+import { $, api, load, state, store, toast, tr } from './js/util.js';
 import './js/space-form.js';
 import './js/files.js';
 import './js/tasks.js';
@@ -37,8 +37,9 @@ function route() {
   renderSideFoot();
   const m = location.hash.match(/^#\/space\/([a-f0-9-]{36})/i);
   setReturnHash(m ? location.hash : '#/');
+  const first = !location.hash && state.spaces.find(s => !s.archived);
   if (m) openSpace(m[1]);
-  else if (state.spaces.length && !location.hash) location.hash = `#/space/${state.spaces[0].id}`;
+  else if (first) location.hash = `#/space/${first.id}`;
   else showWelcome();
 }
 window.addEventListener('hashchange', route);
@@ -59,9 +60,12 @@ window.desktop?.onOpenSpace?.((id) => { location.hash = `#/space/${id}`; });
   void refreshEngines();
   await refreshSpaces();
   route();
-  // 升级后第一次打开：旧版的空间（聊天和任务混在一起）已经删掉了
-  if (state.app.removedLegacy && !load('rt:legacyNotified')) {
-    store('rt:legacyNotified', true);
-    toast(tr('这个版本把空间分成了聊天空间和任务空间，旧版的 {0} 个空间已删除', [state.app.removedLegacy]));
+  const { backedUpLegacy, legacyBackupDir, desktop } = state.app;
+  if (backedUpLegacy && legacyBackupDir && load('rt:legacyNotified') !== legacyBackupDir) {
+    store('rt:legacyNotified', legacyBackupDir);
+    toast(tr('这个版本把空间分成了聊天空间和任务空间，旧版的 {0} 个空间已移到 {1}', [backedUpLegacy, legacyBackupDir]), 'info', desktop && {
+      label: tr('在资源管理器中打开'),
+      click: () => api('/api/open-path', { method: 'POST', body: { path: legacyBackupDir } }).catch(e => toast(e.message, 'error')),
+    });
   }
 })();

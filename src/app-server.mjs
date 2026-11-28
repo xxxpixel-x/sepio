@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Store, spaceDirectory } from './store.mjs';
 import { assertTaskSpaceAccess } from './access.mjs';
-import { Space, KINDS, folderKey, removeSpaceFiles } from './space.mjs';
+import { Space, storedKind, folderKey } from './space.mjs';
 import { containsPath, directChild, pathsOverlap, physicalPath } from './paths.mjs';
 import { acpLaunch, createSettings } from './settings.mjs';
 import { detect as detectAcp } from './engines/acp.mjs';
@@ -18,7 +18,8 @@ import { createExtensionsManager } from './extensions.mjs';
 import { handleLibraryRoute } from './library-routes.mjs';
 import { listSessions, readSession, configureImporters, stagePasted } from './importers/index.mjs';
 import { createScheduler } from './scheduler.mjs';
-import { summarize, latest, summarizeBackground } from './usage.mjs';
+import { summarize, latest, summarizeBackground, QUOTA_WARN } from './usage.mjs';
+import { stopText } from './taskrun.mjs';
 import { sessionDetail, forkedSessionIds, importSession, checkImport, refreshImport, recompressImport, resolveBrief, topicFolder } from './imports.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -151,13 +152,20 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     .filter((s) => s.id !== exceptId && !s.deleting && pathsOverlap(s.workspacePath, p))
     .map((s) => s.data.title);
   const unopenedFolders = new Map();
+  function targetTask(id) {
+    const space = spaces.get(id);
+    if (!space || space.deleting) throw Object.assign(new Error(tr('这个空间不存在')), { status: 404 });
+    if (!space.isTask) throw new Error(tr('请选择目标任务空间'));
+    space.assertUnarchived();
+    return space;
+  }
   const hooks2 = {
     assertFolderAllowed,
     /** 同一个文件夹有任务空间在“依次直接改”：聊天空间暂时只读。 */
     folderLock(space) {
       const k = folderKey(space.workspacePath);
       for (const s of spaces.values()) {
-        if (s !== space && s.isTask && s.run?.locksFolder && folderKey(s.workspacePath) === k) return { spaceId: s.id, title: s.data.title };
+        if (s !== space && s.isTask && !s.archived && s.run?.locksFolder && folderKey(s.workspacePath) === k) return { spaceId: s.id, title: s.data.title };
       }
       return null;
     },
@@ -170,10 +178,15 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       }
     },
     folderSharedWith,
-    folderInUse: (p, exceptId) => [...spaces.values()].some(s => s.id !== exceptId && pathsOverlap(s.workspacePath, p))
-      || [...unopenedFolders].some(([id, dir]) => id !== exceptId && pathsOverlap(dir, p)),
+    folderInUse(p, exceptId, { includeChildren = true } = {}) {
+      const overlaps = (workspace, target) => containsPath(workspace, target) || (includeChildren && containsPath(target, workspace));
+      const uses = dir => overlaps(dir, p) || overlaps(physicalPath(dir), physicalPath(p));
+      return [...spaces.values()].some(s => s.id !== exceptId && uses(s.workspacePath))
+        || [...unopenedFolders].some(([id, dir]) => id !== exceptId && uses(dir));
+    },
     spaceTitle: (id) => { const s = spaces.get(id); return s && !s.isTask ? s.data.title : null; },
     postToSpace: (id, msg) => !!spaces.get(id)?.receive(msg),
+    transferToTask: (id, proposal) => targetTask(id).receiveTransfer(proposal),
   };
   const deps = { registry, store, dataDir, hooks: hooks2 };
   configureImporters({ dataDir });
@@ -209,13 +222,33 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
   const taskAlerts = (space) => {
     const r = space.run?.data;
     const out = new Map();
-    if (!r || r.closed) return out;
-    if (r.status === 'clarifying') out.set('clarify', tr('协调者有几个问题想先问你'));
-    if (r.status === 'plan_review' && r.planConfirm !== 'auto') out.set('plan', tr('任务计划等你确认'));
-    if (r.status === 'done') out.set('done', tr('任务做完了，总结已写好'));
+    if (!r || space.archived) return out;
+    if (r.closed) {
+      if (r.autoMerged) out.set(r.id + ':merged', tr('本轮已自动合并到 {0}', [r.merged.branch]));
+      return out;
+    }
+    for (const s of r.stops) out.set([r.id, s.type, s.memberId, s.taskId, s.at, s.detail].join(':'), stopText(s));
+    if (r.pendingChecks?.length) out.set(r.id + ':checks:' + JSON.stringify(r.pendingChecks), tr('有新检查命令等你确认'));
+    if (r.status === 'dispute') out.set(r.id + ':dispute', tr('互审仍有分歧，等你裁决'));
+    if (r.status === 'clarifying') {
+      const author = r.planning.messages.find(m => m.phase === 'clarify');
+      out.set('clarify', author && author.memberId !== r.coordinatorId ? tr('{0} 有几个问题想先问你', [author.name]) : tr('协调者有几个问题想先问你'));
+    }
+    if (r.status === 'plan_review' && r.autonomy !== 'auto') out.set('plan', tr('任务计划等你确认'));
+    if (r.status === 'done') {
+      const merge = r.mode === 'git' && !r.merged && r.tasks.some(t => t.status === 'approved');
+      const autoMerging = r.mode === 'git' && r.autonomy === 'auto' && (merge || r.merged) && !r.summary?.error;
+      if (!autoMerging) out.set(r.id + ':done', tr(merge ? '本轮已完成，等你合并' : '任务做完了，总结已写好'));
+    }
     if (r.status === 'failed') out.set('failed', tr('任务出错停下了'));
-    const say = { blocked: '子任务「{0}」在问你', failed: '子任务「{0}」出错了', ...(r.autoApprove ? {} : { review: '子任务「{0}」等你验收' }) };
-    for (const t of r.tasks) if (say[t.status] && !t.removed) out.set(`${t.id}:${t.status}`, tr(say[t.status], [t.title]));
+    for (const t of r.tasks.filter(t => !t.removed)) {
+      const key = [r.id, t.id, t.status, t.attempts.length].join(':');
+      const unsure = t.verify?.at(-1)?.verdicts.filter(v => v.result === 'unsure') || [];
+      if (t.status === 'review' && unsure.length) out.set(key, tr('子任务「{0}」有验收条目没法判断：{1}', [t.title, unsure.map(v => v.item).join(tr('、'))]));
+      else if (t.status === 'review' && (r.autonomy === 'step' || t.manualReview)) out.set(key, tr('子任务「{0}」等你验收', [t.title]));
+      else if (t.status === 'failed') out.set(key, tr('子任务「{0}」出错了', [t.title]));
+      else if (t.status === 'blocked' && !r.stops.some(s => s.type === 'blocked' && s.taskId === t.id)) out.set(key, tr('子任务「{0}」在问你', [t.title]));
+    }
     return out;
   };
   const seenAlerts = new Map(); // spaceId -> 上次的提醒状态
@@ -232,26 +265,28 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (ev.type === 'round_end' && !space.isTask && !ev.stopped) {
         notify(space, ev.failed ? tr('{0} 出错了，讨论已停下', [ev.failed]) : tr('讨论告一段落，轮到你了'));
       }
-      if (space.isTask && ev.type === 'run') {
+      if (space.isTask && ['run', 'snapshot'].includes(ev.type)) {
         const now = taskAlerts(space);
         const seen = seenAlerts.get(space.id) || new Set();
-        const fresh = [...now].find(([k]) => !seen.has(k));
         seenAlerts.set(space.id, new Set(now.keys()));
-        if (fresh) notify(space, fresh[1]);
+        for (const [key, message] of now) if (!seen.has(key)) notify(space, message);
       }
       if (space.isTask && (ev.type === 'run' || ev.type === 'snapshot')) refreshLocks();
-      if (!LIST_EVENTS.has(ev.type)) return;
+      if (!LIST_EVENTS.has(ev.type) && !(ev.type === 'thread' && ev.event.type === 'state') &&
+          !(ev.type === 'message' && ev.message.decision?.type === 'propose')) return;
       clearTimeout(hubTimer);
       hubTimer = setTimeout(() => { hub.emit('spaces'); refreshAwake(); }, 300);
     });
     return space;
   };
-  // 升级：以前的空间里既有聊天也有任务协作，不再兼容，全部删掉（软件建的共享文件夹一起删，你自己选的文件夹不动）
-  let removedLegacy = 0;
+  let backedUpLegacy = 0;
+  let legacyBackupDir = null;
   const legacy = [];
   for (const data of store.loadAll()) {
     if (typeof data.workspace?.path === 'string' && path.isAbsolute(data.workspace.path)) unopenedFolders.set(data.id, data.workspace.path);
-    if (!KINDS.includes(data.kind)) { legacy.push(data); continue; }
+    const kind = storedKind(data);
+    if (!kind) { legacy.push(data); continue; }
+    data.kind = kind;
     try {
       const dir = data.workspace.path;
       // Restored tasks may still own a shared files directory after the original space was deleted.
@@ -269,15 +304,14 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
   }
   for (const data of legacy) {
     try {
-      const dir = spaceDirectory(store.dir, data.id);
-      await removeSpaceFiles(data, dir, { inUse: p => hooks2.folderInUse(p, data.id) });
-      store.remove(data.id);
+      legacyBackupDir ??= store.createLegacyBackup();
+      store.backupLegacy(data.id, legacyBackupDir, (p, options) => hooks2.folderInUse(p, data.id, options));
       unopenedFolders.delete(data.id);
-      removedLegacy++;
-    } catch (e) { console.warn(tr('删除旧空间失败：{0}', [e.message])); }
+      backedUpLegacy++;
+    } catch (e) { console.warn(tr('备份旧空间 {0} 失败：{1}', [data.id, e.message])); }
   }
   // 建好但还没开始规划就关了软件的任务空间：接着开始
-  for (const s of spaces.values()) if (s.isTask && !s.run && s.data.pendingTask) s.startTask().catch((e) => console.warn(e.message));
+  for (const s of spaces.values()) if (s.isTask && !s.archived && !s.run && s.data.pendingTask) s.startTask().catch((e) => console.warn(e.message));
 
   // ---------- 定时任务 ----------
   // 调度器不认识空间：到点要做的事都在这里接到空间上
@@ -294,11 +328,17 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     return space;
   };
   const scheduleActions = {
-    // 模板：{ title, goal, members, coordinatorId, workspace, access, planConfirm, reviewPlan, autoApprove, maxParallel }
+    isArchived: id => !!spaces.get(id)?.archived,
+    isDeleted: id => !spaces.has(id) || spaces.get(id).deleting,
+    propose(id, options) {
+      const space = targetTask(id);
+      return withLanguage(language, () => space.track(space.proposeImprovements(options)));
+    },
+    // 旧模板里的 autoApprove 由空间的设置换算逻辑处理。
     async createTaskSpace(tpl, schedule) {
       const space = await createTaskSpace({
         title: tpl.title, objective: tpl.goal, members: tpl.members, coordinatorId: tpl.coordinatorId,
-        workspace: tpl.workspace, access: tpl.access, planConfirm: tpl.planConfirm, discuss: tpl.reviewPlan,
+        workspace: tpl.workspace, access: tpl.access, autonomy: tpl.autonomy, discuss: tpl.reviewPlan, checks: tpl.checks, maxFixes: tpl.maxFixes,
         autoApprove: tpl.autoApprove, maxParallel: tpl.maxParallel,
         scheduleId: schedule.id, clarify: false, // 定时建的任务不做规划前澄清
       }, schedule.spaceId);
@@ -314,8 +354,9 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     },
     // 上一次还没跑完：建的任务空间还在规划或执行（写完总结、失败、结束都算跑完），或者聊天空间这一轮还没说完
     isBusy(schedule) {
+      if (schedule.action.type === 'propose') return false; // 调度器只跳过同一定时任务的重叠运行。
       if (schedule.action.type === 'task') {
-        return scheduledSpaces(schedule.id).some((s) => !!s.data.pendingTask || (!!s.run && !s.run.data.closed && s.run.active));
+        return scheduledSpaces(schedule.id).some((s) => !s.archived && (!!s.data.pendingTask || (!!s.run && !s.run.data.closed && s.run.active)));
       }
       const target = spaces.get(schedule.spaceId);
       return !!target && (target.running || !!target.importing);
@@ -331,19 +372,23 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (!scheduler) return;
       const on = scheduler.hasActive();
       if (on !== scheduleOn) { scheduleOn = on; hooks.scheduleActive?.(on); }
+      refreshAwake();
       hub.emit('schedules');
     },
   });
   // 所属空间被删了：停用，运行记录里记一笔（不删，全局设置里还看得到）
-  const disableSchedulesOf = (spaceId) => {
-    for (const s of scheduler.list()) if (s.spaceId === spaceId && s.enabled) scheduler.disable(s.id, 'space_deleted');
+  const disableOrphan = s => {
+    // 优化目标被删时保留下一次触发，让它留下一条带原因的跳过记录。
+    if (s.enabled && !spaces.has(s.spaceId) && !(s.action.type === 'propose' && s.action.spaceId === s.spaceId)) {
+      scheduler.disable(s.id, 'space_deleted');
+    }
   };
   for (const s of scheduler.list()) {
     const workspace = s.action?.template?.workspace;
     if (s.action?.type === 'task' && workspace?.type === 'folder') {
       try { allowFolder(workspace.path); } catch { /* 已移除或不安全的旧目录不进入白名单 */ }
     }
-    if (s.enabled && !spaces.has(s.spaceId)) scheduler.disable(s.id, 'space_deleted');
+    disableOrphan(s);
   }
   if (scheduleOn === null) { scheduleOn = scheduler.hasActive(); hooks.scheduleActive?.(scheduleOn); }
   scheduler.start();
@@ -351,7 +396,12 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
   const checkSchedule = (def) => {
     const space = spaces.get(def.spaceId);
     if (!space || space.deleting) throw new Error(tr('这个空间不存在'));
+    space.assertUnarchived();
     if (def.action?.type === 'message' && space.isTask) throw new Error(tr('定时消息只能发到聊天空间'));
+    if (def.action?.type === 'propose') {
+      const target = targetTask(def.action.spaceId);
+      if (def.action.memberId != null && !target.data.members.some(m => m.id === def.action.memberId)) throw new Error(tr('没有这个成员'));
+    }
     if (def.action?.type === 'task') {
       const tpl = def.action.template || {};
       assertTaskSpaceAccess(tpl.access);
@@ -475,7 +525,8 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     if (p === '/api/app' && method === 'GET') {
       browserLocales = String(req.headers['x-agenda-languages'] || req.headers['accept-language'] || '')
         .split(',').map((s) => s.split(';')[0].trim()).filter(Boolean);
-      return sendJson(res, 200, { mock, desktop: !!hooks.desktop, platform: process.platform, dataDir, language: settings.get().language, locales: locales(), resolvedLanguage: language(), removedLegacy });
+      return sendJson(res, 200, { mock, desktop: !!hooks.desktop, platform: process.platform, dataDir, language: settings.get().language, locales: locales(), resolvedLanguage: language(),
+        backedUpLegacy, legacyBackupDir: backedUpLegacy ? legacyBackupDir : null, quotaWarn: QUOTA_WARN });
     }
     if (p === '/api/engines' && method === 'GET') {
       return sendJson(res, 200, await registry.detectAll({ refresh: url.searchParams.get('refresh') === '1' }));
@@ -513,11 +564,13 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (!action) return sendJson(res, 400, { error: tr('当前环境不能打开文件夹') });
       const file = typeof target === 'string' && target && path.resolve(target);
       const roots = [...spaces.values()].map((s) => s.workspacePath).filter((root) => file && containsPath(root, file));
-      if (!roots.length) return sendJson(res, 403, { error: tr('只能打开空间的共享文件夹') });
+      const openBackup = p === '/api/open-path' && backedUpLegacy > 0 && file === legacyBackupDir;
+      if (!roots.length && !openBackup) return sendJson(res, 403, { error: tr('只能打开空间的共享文件夹') });
       if (!fs.existsSync(file)) return sendJson(res, 404, { error: tr('文件或文件夹不存在') });
       // 再检查实际位置，避免通过符号链接或目录联接跳出共享文件夹。
       const real = fs.realpathSync.native(file);
-      if (!roots.some((root) => containsPath(fs.realpathSync.native(root), real))) return sendJson(res, 403, { error: tr('只能打开空间的共享文件夹') });
+      if (!(openBackup && path.relative(legacyBackupDir, real) === '' && fs.statSync(real).isDirectory())
+          && !roots.some((root) => containsPath(fs.realpathSync.native(root), real))) return sendJson(res, 403, { error: tr('只能打开空间的共享文件夹') });
       const error = await action(file);
       if (typeof error === 'string' && error) throw new Error(error);
       return sendJson(res, 200, { ok: true });
@@ -525,7 +578,9 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
 
     if (p === '/api/events' && method === 'GET') return openHubSse(req, res);
     if (p === '/api/spaces' && method === 'GET') {
-      return sendJson(res, 200, [...spaces.values()].map((s) => s.listItem()).sort((a, b) => b.updatedAt - a.updatedAt));
+      const kind = url.searchParams.get('kind'), archived = url.searchParams.get('archived');
+      const list = [...spaces.values()].filter(s => !s.deleting && (!kind || s.data.kind === kind) && (archived === null || String(s.archived) === archived));
+      return sendJson(res, 200, list.map(s => s.listItem()).sort((a, b) => b.updatedAt - a.updatedAt));
     }
     // ---- 定时任务 ----
     if (p === '/api/schedules' && method === 'GET') {
@@ -549,7 +604,11 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
         checkSchedule({ ...current, ...patch, spaceId: current.spaceId });
         return sendJson(res, 200, scheduler.update(current.id, patch));
       }
-      if (!sm[2] && method === 'DELETE') { scheduler.remove(current.id); return sendJson(res, 200, { ok: true }); }
+      if (!sm[2] && method === 'DELETE') {
+        spaces.get(current.spaceId)?.assertUnarchived();
+        scheduler.remove(current.id);
+        return sendJson(res, 200, { ok: true });
+      }
     }
     // ---- 导入外部 AI 对话 ----
     if (p === '/api/import/sessions' && method === 'GET') {
@@ -594,6 +653,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       const arg = m[3];
       const tail = m[4] || '';
       if (space.deleting && method !== 'GET' && method !== 'DELETE') return sendJson(res, 409, { error: tr('这个空间正在删除，请稍等') });
+      if (method !== 'GET' && !(sub === '' && method === 'DELETE') && !(sub === '/run' && arg === 'round-restore' && method === 'POST')) space.assertUnarchived();
 
       if (sub === '' && method === 'GET') return sendJson(res, 200, space.toJSON());
       if (sub === '' && method === 'PATCH') { space.update(await readJson(req)); return sendJson(res, 200, space.toJSON()); }
@@ -601,7 +661,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
         await space.remove();
         spaces.delete(space.id);
         seenAlerts.delete(space.id);
-        disableSchedulesOf(space.id);
+        for (const s of scheduler.list()) if (s.spaceId === space.id) disableOrphan(s);
         refreshAwake();
         return sendJson(res, 200, { ok: true });
       }
@@ -610,11 +670,11 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (sub === '/run' && method === 'POST' && arg) return sendJson(res, 200, await space.runAction(arg, await readJson(req)));
       if (sub === '/task' && method === 'GET' && arg) {
         if (!space.run) throw Object.assign(new Error(tr('没有进行中的任务')), { status: 404 });
-        return sendJson(res, 200, space.run.taskDetail(arg));
+        return sendJson(res, 200, space.rounds.detail(url.searchParams.get('roundId'), arg));
       }
       if (sub === '/taskdiff' && method === 'GET' && arg) {
         if (!space.run) throw Object.assign(new Error(tr('没有进行中的任务')), { status: 404 });
-        return sendJson(res, 200, await space.run.fileDiff(arg, url.searchParams.get('path')));
+        return sendJson(res, 200, await space.rounds.fileDiff(url.searchParams.get('roundId'), arg, url.searchParams.get('path')));
       }
       if (sub === '/events' && method === 'GET') return openSse(req, res, space);
       // 成员用量：最近一次（上下文、额度）、这个空间合计、今天（本地日期）合计
@@ -643,7 +703,6 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       }
       if (sub === '/memory' && method === 'GET' && !arg) return sendJson(res, 200, space.memoryView());
       if (sub === '/memory' && method === 'POST' && arg === 'organize' && !tail) {
-        if (space.finished) return sendJson(res, 409, { error: tr('这个任务已经结束，不能整理记忆库') });
         space.organizeMemory({ manual: true });
         return sendJson(res, 200, { ok: true, organizing: !!space.memoryRun, memory: space.memoryView() });
       }
@@ -682,6 +741,9 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (sub === '/distill' && method === 'POST') {
         const b = await readJson(req);
         return sendJson(res, 200, await space.distill(b.ids, b.memberId));
+      }
+      if (sub === '/transfer' && !arg && method === 'POST') {
+        return sendJson(res, 200, await space.transfer(await readJson(req)));
       }
       if (sub === '/control' && method === 'POST') {
         const { action, memberId } = await readJson(req);

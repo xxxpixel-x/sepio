@@ -1,6 +1,6 @@
 // 一个“空间”：一组 AI 成员 + 一个共享文件夹 + 一串消息。空间分两类：
 //   聊天空间（kind: 'chat'）：自由讨论，输入框发给所有成员，按轮流和 @ 规则发言（chat.mjs）
-//   任务空间（kind: 'task'）：围绕一个目标让成员分工干活，输入框只发给协调者（taskrun.mjs），一个空间只做一个任务
+//   任务空间（kind: 'task'）：项目按轮执行，每轮一个目标，输入框只发给协调者
 // Space 负责数据、保存和事件，并把聊天、任务、导入（imports.mjs）接到一起：它们各自只通过 Space 给的宿主接口读写空间。
 import { t as tr, getLanguage } from './i18n.mjs';
 import { EventEmitter } from 'node:events';
@@ -15,7 +15,12 @@ import { assertTaskSpaceAccess, isAccessLevel, resolveTurnAccess } from './acces
 import { Attachments } from './attachments.mjs';
 import { excludeFolder } from './git.mjs';
 import { Chat } from './chat.mjs';
-import { TaskRun, preflight, cleanupRunFiles, runDir, PLAN_CONFIRM } from './taskrun.mjs';
+import { preflight, cleanupRunFiles, runDir, roundSettings } from './taskrun.mjs';
+import { latest } from './usage.mjs';
+import { createRounds } from './rounds.mjs';
+import { createBacklog } from './backlog.mjs';
+import { findImprovements } from './propose.mjs';
+import { createThreads } from './thread.mjs';
 import { syncBriefs } from './imports.mjs';
 import { runAgentTurn } from './turn-runner.mjs';
 import { distillSystem, distillPrompt } from './task-prompts.mjs';
@@ -28,6 +33,7 @@ import { handoffSystem, handoffPrompt, budgetFor, contextWindowFor } from './con
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const clampInt = (v, lo, hi, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 export const KINDS = ['chat', 'task'];
+export const storedKind = d => KINDS.includes(d.kind) ? d.kind : (!d.kind && Array.isArray(d.runs) && d.runs.length ? 'task' : null);
 /** 比较两个文件夹是不是同一个（Windows / macOS 不分大小写）。 */
 export const folderKey = (p) => {
   const r = path.resolve(p);
@@ -35,9 +41,10 @@ export const folderKey = (p) => {
 };
 
 /** 任务在等你：确认计划（含改过的计划）、审查、回答问题、处理失败、合并。 */
-export const runNeedsUser = (r) => !!r && !r.closed && (r.status === 'clarifying' || r.status === 'plan_review' || !!r.paused || !!r.hold
-  || r.tasks.some((t) => ['review', 'blocked', 'failed'].includes(t.status))
-  || (r.status === 'done' && r.mode === 'git' && !r.merged && r.tasks.some((t) => t.status === 'approved')));
+export const runNeedsUser = (r, messages = []) => !!r && (r.closed ? messages.some(m => m.roundId === r.id && m.decision?.type === 'propose' && !m.decision.withdrawn) :
+  (r.status === 'clarifying' || r.status === 'dispute' || r.status === 'plan_review' || !!r.paused || !!r.hold || !!r.pendingChecks?.length
+  || r.tasks.some(t => ['blocked', 'failed'].includes(t.status) || (t.status === 'review' && (t.manualReview || r.autonomy === 'step')))
+  || (r.status === 'done' && r.mode === 'git' && !r.merged && (r.autonomy !== 'auto' || !!r.summary?.error) && r.tasks.some(t => t.status === 'approved'))));
 
 export class Space extends EventEmitter {
   static memoryAuto = true;
@@ -58,9 +65,9 @@ export class Space extends EventEmitter {
     this.data = data;
     this.registry = registry;
     this.store = store;
-    this.hooks = hooks; // 跨空间的事：folderLock(space)、folderInUse(path, exceptId)、postToSpace(id, msg)
+    this.hooks = hooks; // 共享目录、转交方案和发回总结由 app-server 协调。
     this.dir = spaceDirectory(path.join(dataDir, 'spaces'), data.id);
-    data.kind = KINDS.includes(data.kind) ? data.kind : 'chat';
+    data.kind = storedKind(data) || 'chat';
     data.memberState = Object.assign(Object.create(null), data.memberState);
     data.recap ||= { text: '', uptoSeq: 0, version: 0, editedByUser: false, updatedAt: null };
     data.memberContext = Object.assign(Object.create(null), data.memberContext);
@@ -82,6 +89,13 @@ export class Space extends EventEmitter {
       if (m.streaming && data.kind === 'chat') { m.streaming = false; m.interrupted = true; }
       for (const a of m.approvals || []) if (a.status === 'pending') a.status = 'cancelled';
     }
+    data.runs ||= [];
+    if (this.isTask) data.backlog ??= [];
+    if (this.isTask && data.runs.length) {
+      data.checks ??= data.nextRoundSettings?.checks || data.runs.at(-1).checks || [];
+      for (const msg of data.messages) msg.roundId ??= data.runs[0].id;
+      if (data.closed && data.runs.length === 1) { data.runs[0].closed = true; delete data.closed; }
+    }
     this.numberMessages(); // 旧空间：按顺序补上消息编号
     this.ws = new Workspace(this.workspacePath, path.join(this.dir, 'history.json'));
     this.attachments = new Attachments(this.dir, (a) => this.checkAttachment(a));
@@ -91,18 +105,22 @@ export class Space extends EventEmitter {
     this.chat = new Chat(this.chatHost);
     this.importHost = this.createImportHost();
     this.pendingOperations = new Set();
+    this.proposalControllers = new Set();
     this.deleting = false;
     this.deleted = false;
-    data.runs ||= [];
     this.runHost = this.createRunHost();
-    // 任务空间只有一个任务；聊天空间没有任务
-    this.run = data.kind === 'task' && data.runs[0] ? new TaskRun(this.runHost, data.runs[0]) : null;
-    this.memoryService.restore(this.run?.data);
+    this.backlog = createBacklog(this.createBacklogHost());
+    this.rounds = createRounds(this.createRoundsHost());
+    this.threads = createThreads(this.createThreadsHost());
+    this.memoryService.restore(this.isTask ? data.runs : []);
+    if (this.isTask && !this.archived) this.backlog.restore();
   }
 
   get isTask() { return this.data.kind === 'task'; }
-  /** 结束了的任务空间：只读，留作记录。 */
-  get finished() { return this.isTask && !!this.run?.data.closed; }
+  get archived() { return this.isTask && !!this.data.archived; }
+  assertUnarchived() {
+    if (this.archived) throw Object.assign(new Error(tr('空间已归档')), { status: 409 });
+  }
   /** 同一个文件夹正被某个任务空间“依次直接改”：这个聊天空间暂时只能读。 */
   get readOnly() { return this.isTask ? null : this.hooks.folderLock?.(this) || null; }
 
@@ -128,8 +146,22 @@ export class Space extends EventEmitter {
     const space = this;
     return {
       ...this.contextHost(),
-      recordApprovedTask: (task) => space.memoryService.recordApproved([task]),
+      recordApprovedTask: (task) => space.memoryService.recordApproved([space.memoryTask(task)]),
       recordPlanDecisions: (run) => space.memoryService.recordPlan(run),
+      recordRoundSummary: (run) => space.memoryService.recordRoundSummary(run),
+      addIdea: item => space.backlog.add(item),
+      ideaStatus: id => space.backlog.status(id),
+      openThread: opts => space.openThread(opts),
+      closeThread: id => space.threads.close(id),
+      withdrawIdea: (id, messageId) => space.backlog.withdraw(id, messageId),
+      markIdeasNow: msg => space.backlog.markNow(msg),
+      reopenIdeas: msg => space.backlog.reopenNow(msg),
+      memoryTaskId: (id) => space.memoryTaskId(id),
+      latestUsage: id => latest(space.data, id),
+      get confirmedChecks() { return space.data.checks; },
+      set confirmedChecks(value) { space.data.checks = value; },
+      autoMerge: run => space.rounds.autoMerge(run),
+      get idleCoordinatorId() { return space.rounds.settings.coordinatorId; },
       get members() { return space.data.members; },
       get access() { return space.data.access; },
       get workspacePath() { return space.workspacePath; },
@@ -139,7 +171,7 @@ export class Space extends EventEmitter {
       get ws() { return space.ws; },
       get messages() { return space.data.messages; },
       images: (items) => space.attachments.images(items),
-      get deleting() { return space.deleting; },
+      get deleting() { return space.deleting || space.closing || space.archived || space.rounds?.stopping; },
       addMessage: (msg) => {
         space.data.messages.push(msg);
         space.emitEvent({ type: 'message', message: msg });
@@ -148,11 +180,93 @@ export class Space extends EventEmitter {
         space.emitEvent({ type: 'message_done', message: msg });
         space.save();
       },
-      track: (operation) => space.track(operation),
-      emit: (ev) => space.emitEvent(ev),
+      track: (operation) => space.rounds.track(operation),
+      emit: (ev) => space.emitEvent(ev.type === 'run' ? { ...ev, taskSettings: space.rounds.settings } : ev),
       save: () => space.save(),
     };
   }
+
+  createBacklogHost() {
+    const space = this;
+    return {
+      get items() { return space.data.backlog ??= []; },
+      get roundId() { return space.run?.id; },
+      get closed() { return !!space.run?.data.closed; },
+      get completed() { return space.run?.data.status === 'done'; },
+      get idle() { return this.closed && !space.runHost.deleting; },
+      rejected: () => space.memory.active().filter(e => e.type === 'rejected'),
+      recordDropped: item => space.memoryService.recordDropped(item),
+      otherIdeaMessage(id, except) {
+        const card = space.data.messages.find(m => m.decision?.ideaId === id && m.replyTo !== except);
+        return card && space.data.messages.find(m => m.id === card.replyTo);
+      },
+      changeNow: items => space.run.userMessage(items.map(i => i.text).join('\n'), [], { ideaIds: items.map(i => i.id) }),
+      nowDecision(id) {
+        return { request: space.data.messages.find(m => m.id === id),
+          applied: space.data.messages.some(m => m.replyTo === id && m.decision?.type === 'change') };
+      },
+      proposals: () => space.data.messages.filter(m => m.roundId === space.run.id && m.decision?.type === 'propose' && !m.decision.withdrawn),
+      withdrawProposal(card) { card.decision.withdrawn = true; space.runHost.messageDone(card); },
+      draftGoal: items => space.run.draftBacklogGoal(items),
+      propose(objective, ideaIds, sourceId) {
+        const coord = space.run.member(space.rounds.settings.coordinatorId) || space.run.coordinator;
+        const source = sourceId && { spaceId: sourceId, title: space.hooks.spaceTitle?.(sourceId) };
+        space.runHost.addMessage({ id: randomUUID(), kind: 'ai', memberId: coord.id, name: coord.name, engine: coord.engine,
+          text: '', ts: Date.now(), decision: { type: 'propose', objective, ideaIds, ...(source && { source }) } });
+        space.save();
+      },
+      changed() { space.save(); space.emitEvent({ type: 'backlog', items: space.data.backlog }); },
+      track: work => space.rounds.track(work),
+    };
+  }
+
+  createRoundsHost() {
+    const space = this;
+    return {
+      runs: space.data.runs,
+      isTask: space.isTask,
+      source: space.data.source,
+      runHost: space.runHost,
+      get current() { return space.run; },
+      set current(run) { space.run = run; },
+      get initial() { return space.data.pendingTask; },
+      get nextSettings() { return space.data.nextRoundSettings; },
+      set nextSettings(value) { space.data.nextRoundSettings = value; },
+      get archived() { return space.archived; },
+      set archived(value) { space.data.archived = value; },
+      assertWritable() {
+        space.assertUnarchived();
+        if (space.deleting || space.closing || space.deleted) throw new Error(tr('这个空间正在关闭'));
+      },
+      started(ideaIds) {
+        space.backlog.started(ideaIds, space.run.id);
+        space.data.checks = [...space.run.data.checks];
+        delete space.data.pendingTask;
+        delete space.data.nextRoundSettings;
+      },
+      idle: () => space.backlog.idle(),
+      changed() { space.save(); space.emitEvent({ type: 'snapshot', space: space.toJSON() }); },
+      track: work => space.track(work),
+      postBack: round => space.postBack(round),
+      async stopBackground() {
+        space.threads.shutdown();
+        space.stopProposals();
+        space.importController?.abort();
+        space.memoryService.abort();
+        for (const c of space.handoffControllers) c.abort();
+        await Promise.allSettled([...space.pendingOperations]);
+      },
+      restored: () => space.memoryService.schedule(),
+    };
+  }
+
+  // 第 1 轮沿用旧记忆引用 T1/1。之后的轮次给子任务编号加上轮号，避免重复的 T1 覆盖旧结果。
+  memoryTaskId(id, round = this.run?.data) {
+    const n = this.data.runs.indexOf(round) + 1;
+    return n > 1 ? `R${n}-${id}` : id;
+  }
+
+  memoryTask(task, round) { return { ...task, id: this.memoryTaskId(task.id, round) }; }
 
   /** 聊天用的宿主接口：chat.mjs 只通过它读写空间，不直接碰 Space。 */
   createChatHost() {
@@ -183,6 +297,57 @@ export class Space extends EventEmitter {
     };
   }
 
+  createThreadsHost() {
+    const space = this;
+    return {
+      get items() { return space.isTask ? (space.data.threads ??= []) : []; },
+      get members() { return space.data.members; },
+      get settings() { return space.rounds.settings; },
+      get roundId() { return space.run?.id; },
+      round: id => space.data.runs.find(r => r.id === id),
+      idea: id => space.backlog.list().find(i => i.id === id),
+      message: id => space.data.messages.find(m => m.id === id),
+      assertWritable() {
+        space.assertUnarchived();
+        if (!space.isTask || !space.run) throw new Error(tr('没有进行中的任务'));
+        if (space.deleting || space.deleted || space.closing) throw new Error(tr('这个空间正在关闭'));
+      },
+      chatHost: id => space.createThreadHost(id),
+      addCard: msg => space.runHost.addMessage(msg),
+      addIdea: item => space.backlog.add(item),
+      acceptNow: ids => space.backlog.accept(ids, 'now'),
+      emit: (threadId, event) => space.emitEvent({ type: 'thread', threadId, event }),
+      save: () => space.save(),
+    };
+  }
+
+  /** 串内只能检索记忆条目；原话归档、主线提要、交接及执行者的文件基线均不交给这个宿主。 */
+  createThreadHost(threadId) {
+    const space = this, thread = this.threads.find(threadId);
+    const { entries, render, renderWithIds, search, get } = this.memory;
+    return {
+      registry: this.registry, workspacePath: this.workspacePath, access: 'read', readOnly: true,
+      ws: { snapshot: () => space.ws.readOnlySnapshot() },
+      memory: { entries, render, renderWithIds, search, get, get latestId() { return space.memory.latestId; } },
+      contextOptions: m => space.contextOptions(m),
+      get members() { return thread.memberIds.map(id => space.data.members.find(m => m.id === id)).filter(Boolean); },
+      messages: thread.messages, memberState: thread.memberState,
+      get maxTurns() { return space.data.maxTurns; },
+      images: items => space.attachments.images(items),
+      promptView() {
+        return { title: thread.title, workspacePath: this.workspacePath, access: this.access, members: this.members,
+          messages: thread.messages, background: space.threads.background(thread), readOnlyNote: tr('这是讨论，文件只读。') };
+      },
+      assertAllowed: () => space.threads.assertOpen(threadId),
+      track: job => space.track(job),
+      emit: ev => space.threads.onChatEvent(threadId, ev),
+      save: () => space.save(),
+    };
+  }
+
+  openThread(opts) { return this.threads.openThread(opts); }
+  concludeThread(id, memberId) { return this.track(this.threads.concludeThread(id, memberId)); }
+
   /** 导入流程用的宿主接口：imports.mjs 只通过它读写空间，不直接碰 Space。 */
   createImportHost() {
     const space = this;
@@ -202,6 +367,7 @@ export class Space extends EventEmitter {
       set importController(v) { space.importController = v; },
       get deleting() { return space.deleting; },
       assertChatAllowed: () => space.assertChatAllowed(),
+      assertWritable: () => space.assertUnarchived(),
       snapshot: () => space.toJSON(),
       track: (operation) => space.track(operation),
       emit: (ev) => space.emitEvent(ev),
@@ -225,7 +391,7 @@ export class Space extends EventEmitter {
       get deleting() { return space.deleting; },
       get deleted() { return space.deleted; },
       get closing() { return space.closing; },
-      get finished() { return space.finished; },
+      get archived() { return space.archived; },
       get allMessages() { return space.data.messages; },
       get recap() { return space.data.recap; },
       get recapTargetSeq() { return space.data.recapTargetSeq; },
@@ -251,14 +417,16 @@ export class Space extends EventEmitter {
       get access() { return space.data.access; },
       contextOptions: (member) => space.contextOptions(member),
       messages: (since) => messagesSince(space.data.messages, since),
-      tasks: () => space.run?.data.tasks || [],
+      tasks: () => (space.run?.data.tasks || []).map(t => space.memoryTask(t)),
+      memoryTasks: round => round.tasks.map(t => space.memoryTask(t, round)),
+      taskRef: (roundId, taskId) => space.memoryTaskId(taskId, space.data.runs.find(r => r.id === roundId)),
     };
   }
 
   /**
    * 新建空间。任务空间要另外调用 startTask() 开始规划（要先检查文件夹是不是 git 项目）。
    * input.kind：'chat' | 'task'
-   * 任务空间：input.objective、coordinatorId、planConfirm、clarify、discuss、autoApprove、maxParallel、source（{ spaceId, title }，从聊天空间转来时）
+   * 任务空间：目标、协调者、澄清、审阅、自动化档位、检查命令、修复和并行上限、可选的来源聊天空间。
 
    */
   static create(input, deps, workspaceOwnerId) {
@@ -304,13 +472,10 @@ export class Space extends EventEmitter {
       const src = input.source && deps.hooks?.spaceTitle?.(input.source.spaceId);
       if (src) data.source = { spaceId: input.source.spaceId, title: src, messages: clampInt(input.source.messages, 0, 9999, 0) };
       data.pendingTask = {
+        ...roundSettings(input, members),
         objective,
         clarify: !input.source && input.clarify !== false,
         coordinatorId: members.some((m) => m.id === input.coordinatorId) ? input.coordinatorId : members[Math.max(0, clampInt(input.coordinatorIndex, 0, members.length - 1, 0))].id,
-        planConfirm: PLAN_CONFIRM.includes(input.planConfirm) ? input.planConfirm : 'manual',
-        discuss: input.discuss !== false,
-        autoApprove: !!input.autoApprove,
-        maxParallel: input.maxParallel,
       };
     }
     if (workspace.type === 'managed') {
@@ -328,32 +493,27 @@ export class Space extends EventEmitter {
     if (this.run) throw new Error(tr('这个任务空间已经有任务了'));
     const opts = this.data.pendingTask;
     if (!opts) throw new Error(tr('请写下这次要完成的目标'));
-    const pre = await preflight(this.runHost);
-    if (this.deleting || this.deleted) throw new Error(tr('这个空间正在删除'));
-    const run = TaskRun.create(this.runHost, opts, pre);
-    delete this.data.pendingTask;
-    this.data.runs = [run.data];
-    this.run = run;
-    this.save();
-    this.emitEvent({ type: 'snapshot', space: this.toJSON() });
-    this.track(run.plan()); // 后台进行，进度通过事件推送
-    return run.publicView();
+    return this.track(this.rounds.start(opts.objective));
   }
 
   get id() { return this.data.id; }
   get workspacePath() { return this.data.workspace.path; }
-  get running() { return this.chat.running; }
+  get running() { return this.chat.running || this.threads.running; }
   get approvals() { return this.chat.approvals; }
 
   toJSON() {
-    const { runs, pendingTask, pendingConfigHandoffs, pendingHandoffNotes, ...rest } = this.data;
+    const { runs, pendingTask, nextRoundSettings, pendingConfigHandoffs, pendingHandoffNotes, ...rest } = this.data;
+    const views = this.isTask ? this.rounds.list() : [];
     return {
       ...rest,
-      run: this.run ? this.run.publicView() : null,
+      ...(this.isTask && { runs: views, archived: this.archived, taskSettings: this.rounds.settings,
+        threads: (this.data.threads || []).map(t => this.threads.view(t)), defaultThreadMemberIds: this.threads.defaults() }),
+      run: views.at(-1) || null,
       workspacePath: this.workspacePath,
       folderSharedWith: this.data.workspace.type === 'managed' ? this.hooks.folderSharedWith?.(this.workspacePath, this.id) || [] : [],
       readOnly: this.readOnly,
       ...this.chat.status,
+      running: this.running,
     };
   }
 
@@ -364,13 +524,14 @@ export class Space extends EventEmitter {
     const memoryAskCount = this.memoryAskCount;
     return {
       id: d.id, kind: d.kind, title: d.title, updatedAt: d.updatedAt,
-      running: this.running || (!!r && !r.closed && ['planning', 'executing', 'summarizing'].includes(r.status) && !r.paused && !r.hold) || !!this.run?.thinking,
+      running: !this.archived && (this.running || this.proposalControllers.size > 0 || (!!r && !r.closed && ['planning', 'executing', 'summarizing'].includes(r.status) && !r.paused && !r.hold) || !!this.run?.thinking),
       waiting: this.approvals.size > 0,
-      needsYou: runNeedsUser(r) || memoryAskCount > 0,
+      needsYou: !this.archived && (this.approvals.size > 0 || runNeedsUser(r, d.messages) || memoryAskCount > 0),
       memoryAskCount,
       finished: !!r?.closed,
+      archived: this.archived,
       lastAt: last?.ts || null,
-      members: d.members.map((m) => ({ name: m.name, color: m.color, engine: m.engine })),
+      members: d.members.map((m) => ({ id: m.id, name: m.name, color: m.color, engine: m.engine })),
       preview: last ? `${last.kind === 'user' ? tr('我') : last.name}：${(last.text || last.attachments[0].name).slice(0, 40)}` : (r ? r.objective.split('\n')[0].slice(0, 60) : ''),
       workspaceType: d.workspace.type,
       readOnly: !!this.readOnly,
@@ -380,9 +541,10 @@ export class Space extends EventEmitter {
 
   // ---------- 修改设置 ----------
   update(patch) {
+    this.assertUnarchived();
+    this.rounds.assertReady();
     if (this.isTask && patch.access !== this.data.access) assertTaskSpaceAccess(patch.access);
     if (this.running) throw new Error(tr('请先停止当前讨论再修改设置'));
-    if (this.finished && Object.keys(patch).some((k) => k !== 'title')) throw new Error(tr('这个任务已经结束，只能改名字'));
     if (this.run?.active && 'members' in patch) throw new Error(tr('任务进行中，不能修改成员'));
     if ('title' in patch) this.data.title = str(patch.title, 60) || this.data.title;
     const previous = this.data.members;
@@ -398,8 +560,7 @@ export class Space extends EventEmitter {
     if ('maxTurns' in patch) this.data.maxTurns = clampInt(patch.maxTurns, 1, 30, this.data.maxTurns);
     if ('allowedPrograms' in patch) this.data.allowedPrograms = normalizeAllowed(patch.allowedPrograms);
     this.memoryService.updateSettings(patch);
-    // 任务空间的选项：计划确认方式、审阅计划、自动通过、最多同时几个、协调者
-    if (this.run && patch.task) this.run.updateSettings(patch.task);
+    if (this.run && (patch.task || 'members' in patch)) this.rounds.updateSettings(patch.task || {});
     this.save();
     this.emitEvent({ type: 'snapshot', space: this.toJSON() });
   }
@@ -423,7 +584,7 @@ export class Space extends EventEmitter {
 
   /** 换某个成员的型号 / 思考档位：讨论进行中也可以，下一次发言生效。 */
   updateMember(memberId, patch = {}) {
-    if (this.finished) throw new Error(tr('这个任务已经结束，只能查看'));
+    this.assertUnarchived();
     const i = this.data.members.findIndex((m) => m.id === memberId);
     if (i < 0) throw new Error(tr('没有这个成员'));
     const next = this.data.members.map((m, k) => (k === i ? { ...m, model: patch.model ?? m.model, effort: patch.effort ?? m.effort } : m));
@@ -437,12 +598,14 @@ export class Space extends EventEmitter {
 
   // ---------- 对外操作 ----------
   assertChatAllowed() {
+    this.assertUnarchived();
     if (this.isTask) throw new Error(tr('任务空间的消息只发给协调者'));
     if (this.importing) throw new Error(tr('正在整理导入的对话，稍等一下'));
   }
 
   /** 输入框：聊天空间发给所有成员（opts.only：只问这个成员）；任务空间只发给协调者。 */
   userMessage(text, ids = [], opts = {}) {
+    this.assertUnarchived();
     if (!Array.isArray(ids) || new Set(ids).size !== ids.length) throw new Error(tr('附件列表不合法'));
     if (ids.length) return this.track(this.sendAttachments(text, ids, opts));
     return this.postMessage(text, [], opts);
@@ -450,13 +613,15 @@ export class Space extends EventEmitter {
 
   postMessage(text, attachments, opts = {}) {
     if (!this.isTask) return this.chat.userMessage(text, attachments, opts);
+    this.assertUnarchived();
+    this.rounds.assertReady();
     if (!this.run) throw new Error(tr('任务还没开始'));
     return this.run.userMessage(text, attachments);
   }
 
   checkAttachment(a) {
     if (this.deleting || this.deleted) throw new Error(tr('这个空间正在删除'));
-    if (this.finished) throw new Error(tr('这个任务已经结束，只能查看'));
+    this.assertUnarchived();
     const lock = a.kind === 'file' && this.readOnly;
     if (lock) throw new Error(tr('任务空间「{0}」正在依次修改这个文件夹，现在不能加附件', [lock.title]));
   }
@@ -518,6 +683,42 @@ export class Space extends EventEmitter {
     return list;
   }
 
+  transfer({ spaceId, messageIds, text, when = 'backlog' }) {
+    if (this.isTask) throw new Error(tr('只能从聊天空间转到任务空间'));
+    const messages = this.pickMessages(messageIds);
+    if (messages.length !== new Set(messageIds).size) throw new Error(tr('选中的消息已变更，请重新选择'));
+    const ref = { spaceId: this.id, messageIds: messages.map(m => m.id) };
+    return this.hooks.transferToTask(spaceId, { text, ref, when });
+  }
+
+  receiveTransfer(proposal) {
+    this.assertUnarchived();
+    this.rounds.assertReady();
+    if (!this.isTask || !this.run) throw new Error(tr('请选择目标任务空间'));
+    return this.backlog.transfer(proposal);
+  }
+
+  async proposeImprovements({ memberId, max }) {
+    this.assertUnarchived();
+    const { roles, coordinatorId } = this.rounds.settings;
+    const member = this.data.members.find(m => m.id === (memberId ?? roles.verify ?? coordinatorId));
+    if (!member) throw new Error(tr('没有这个成员'));
+    const controller = new AbortController();
+    this.proposalControllers.add(controller);
+    try {
+      const items = this.backlog.list();
+      const ideas = await findImprovements(this.runHost, { member, max, items, objective: this.run?.data.objective || this.data.title, signal: controller.signal });
+      controller.signal.throwIfAborted();
+      const before = items.length;
+      for (const text of ideas) this.backlog.add({ text, source: 'schedule' });
+      return items.length - before;
+    } finally { this.proposalControllers.delete(controller); }
+  }
+
+  stopProposals() {
+    for (const controller of this.proposalControllers) controller.abort();
+  }
+
   /** 让一个成员把选出的讨论提炼成任务目标（只读，不开会话，你看过、改过再用）。 */
   async distill(ids, memberId) {
     if (this.isTask) throw new Error(tr('只能从聊天空间转到任务空间'));
@@ -540,7 +741,7 @@ export class Space extends EventEmitter {
   assertWritable() {
     const lock = this.readOnly;
     if (lock) throw new Error(tr('任务空间「{0}」正在依次修改这个文件夹，文件暂时只读', [lock.title]));
-    if (this.finished) throw new Error(tr('这个任务已经结束，只能查看'));
+    this.assertUnarchived();
   }
 
   writeFile(rel, content, { createOnly = false } = {}) {
@@ -564,16 +765,42 @@ export class Space extends EventEmitter {
   }
 
   async runAction(action, body = {}) {
+    if (!this.isTask) throw new Error(tr('没有进行中的任务'));
+    if (action === 'round-restore') return this.rounds.restore();
+    this.assertUnarchived();
+    this.rounds.assertReady();
     const run = this.run;
     if (!run) throw new Error(tr('没有进行中的任务'));
-    if (run.data.closed) throw new Error(tr('这个任务已经结束，只能查看'));
+    if (action === 'round-post-back') return this.rounds.replyToSource(body.roundId, body.send);
+    if (body.roundId && body.roundId !== run.id) throw new Error(tr('当前轮次已改变'));
+    if (action === 'round-start') return this.track(this.rounds.start(body.objective, body));
+    if (action === 'round-archive') return this.track(this.rounds.archive());
+    if (action === 'round-settle' || action === 'finish') return this.track(this.rounds.settle(body));
+    if (action === 'idea-add') return this.backlog.add({ text: body.text, source: 'user', ref: { roundId: run.id } });
+    if (action === 'idea-next' || action === 'idea-now') return this.backlog.accept(body.ids ?? [body.id], action === 'idea-next' ? 'next' : 'now');
+    if (action === 'idea-drop') return this.backlog.drop(body.id);
+    if (action === 'decision-redo') return run.redoDecision(body.messageId, body.type, body.revision);
+    if (action === 'thread-open') return this.openThread(body);
+    if (action === 'thread-message') return this.threads.message(body.id, body.text, body.only);
+    if (action === 'thread-stop') return this.threads.stop(body.id);
+    if (action === 'thread-close') return this.threads.close(body.id);
+    if (action === 'thread-conclude') return this.concludeThread(body.id, body.memberId);
+    if (action === 'thread-confirm') return this.track(this.threads.confirm(body.id, body));
+    if (run.data.closed) throw new Error(tr('这一轮已经结束'));
+    if (action === 'merge' && run.data.autonomy === 'auto') {
+      await this.track(this.rounds.settle({ settle: 'merged', message: body.message }));
+      return run.data.merged;
+    }
     const actions = {
       'clarify-answer': () => run.answerClarify(body.answers),
       'clarify-defaults': () => run.useDefaults(),
-      'approve-plan': () => run.approvePlan(body.tasks),
-      'confirm-plan': () => run.confirmPlan(),
+      'dispute-resolve': () => run.resolveDispute(body.choices),
+      'approve-plan': () => run.approvePlan(body),
+      'confirm-plan': () => run.confirmPlan(body),
+      'checks-confirm': () => run.confirmChecks(body.checks),
+      'check-def-diff': () => run.checkDefinitionDiff(body.taskId, body.file),
       replan: () => run.replan(body.feedback),
-      resume: () => run.resume(),
+      resume: () => run.resume(body),
       'approve-task': () => run.approveTask(body.taskId),
       'reject-task': () => run.rejectTask(body.taskId, body.feedback),
       'retry-task': () => run.retryTask(body.taskId),
@@ -584,38 +811,30 @@ export class Space extends EventEmitter {
       answer: () => run.answer(body.taskId, body.answer),
       'draft-commit': () => run.draftCommitMessage(),
       merge: () => run.mergeIntoProject(body.message),
-      finish: async () => {
-        await run.finish();
-        let posted = false;
-        if (body.postBack && this.data.source) posted = this.postBack();
-        this.save();
-        this.emitEvent({ type: 'snapshot', space: this.toJSON() });
-        return { ok: true, posted };
-      },
     };
-    if (!actions[action]) throw new Error(tr('未知操作：{0}', [action]));
-    const r = await this.track(actions[action]());
+    if (!Object.hasOwn(actions, action)) throw new Error(tr('未知操作：{0}', [action]));
+    const r = await this.rounds.track(actions[action]());
     return r ?? { ok: true };
   }
 
   /** 任务结束：把协调者最后的总结发回原来的聊天空间。 */
-  postBack() {
-    const run = this.run.data;
-    const summary = [...this.data.messages].reverse().find((m) => m.kind === 'summary' && m.text);
-    const coord = this.run.coordinator;
+  postBack(run) {
+    const summary = this.data.messages.findLast(m => m.roundId === run.id && m.kind === 'summary' && m.text);
+    const coord = this.data.members.find(m => m.id === run.coordinatorId) || this.data.members[0];
     const msg = {
-      id: randomUUID(), kind: 'task', ts: Date.now(), name: coord.name, engine: coord.engine,
-      taskSpaceId: this.id, title: this.data.title, objective: run.objective.split('\n')[0].slice(0, 120),
+      id: randomUUID(), kind: 'task', ts: Date.now(), name: summary?.name || coord.name, engine: summary?.engine || coord.engine,
+      taskSpaceId: this.id, taskRoundId: run.id, title: this.data.title, objective: run.objective.split('\n')[0].slice(0, 120),
       approved: run.tasks.filter((t) => t.status === 'approved').length, total: run.tasks.filter((t) => !t.removed).length,
       merged: run.merged?.branch || null,
       text: summary?.text || tr('（协调者没有写总结）'),
     };
-    return !!this.hooks.postToSpace?.(this.data.source.spaceId, msg);
+    return !!this.hooks.postToSpace?.(run.source.spaceId, msg);
   }
 
   /** 别的空间发来的消息（任务空间结束时发回的总结）。 */
   receive(msg) {
     if (this.deleting || this.deleted || this.isTask) return false;
+    if (msg.taskRoundId && this.data.messages.some(m => m.taskSpaceId === msg.taskSpaceId && m.taskRoundId === msg.taskRoundId)) return true;
     this.data.messages.push(msg);
     this.emitEvent({ type: 'message', message: msg });
     this.save();
@@ -652,6 +871,7 @@ export class Space extends EventEmitter {
   recapView() { return { ...this.data.recap }; }
 
   updateRecap(text, version) {
+    this.assertUnarchived();
     if (typeof text !== 'string') throw Object.assign(new Error(tr('前情提要必须是文本')), { status: 400 });
     if (version !== this.data.recap.version) throw Object.assign(new Error(tr('前情提要已经更新')), { status: 409, recap: this.recapView() });
     Object.assign(this.data.recap, { text: text.trim().slice(0, 50000), version: version + 1, updatedAt: Date.now(), editedByUser: true });
@@ -661,7 +881,7 @@ export class Space extends EventEmitter {
   }
 
   memberBusy(id) {
-    return this.chat.current?.member.id === id || !!this.run?.data.tasks.some((t) => t.status === 'running' && t.assigneeId === id)
+    return this.chat.current?.member.id === id || this.threads.memberBusy(id) || !!this.run?.data.tasks.some((t) => t.status === 'running' && t.assigneeId === id)
       || [...(this.run?.controllers.values() || [])].some((c) => c.memberId === id);
   }
 
@@ -695,6 +915,7 @@ export class Space extends EventEmitter {
   }
 
   async handoffMember(id, reason = 'manual', { oldMember, oldState } = {}) {
+    this.assertUnarchived();
     const member = oldMember || this.data.members.find((m) => m.id === id);
     if (!member) throw Object.assign(new Error(tr('没有这个成员')), { status: 404 });
     if (this.memberBusy(id) || this.handoffing.has(id)) {
@@ -767,7 +988,9 @@ export class Space extends EventEmitter {
     this.save();
     this.closing = true;
     this.chat.shutdown();
-    if (this.run) { clearTimeout(this.run.timer); for (const c of this.run.controllers.values()) c.abort(); }
+    this.threads.shutdown();
+    this.stopProposals();
+    this.run?.stopForRemoval();
     this.importController?.abort();
     this.memoryService.abort();
     for (const c of this.handoffControllers) c.abort();
@@ -780,12 +1003,15 @@ export class Space extends EventEmitter {
   numberMessages(msg) {
     const d = this.data;
     if (!Number.isInteger(d.nextSeq)) d.nextSeq = d.messages.reduce((n, m) => (Number.isInteger(m.seq) ? Math.max(n, m.seq + 1) : n), 1);
-    for (const m of msg ? [msg] : d.messages) if (!Number.isInteger(m.seq)) m.seq = d.nextSeq++;
+    for (const m of msg ? [msg] : d.messages) {
+      if (!Number.isInteger(m.seq)) m.seq = d.nextSeq++;
+      if (this.isTask && !m.roundId && d.runs.length) m.roundId = d.runs.at(-1).id;
+    }
   }
 
   syncRoleLanguage(roleLibrary, lang) {
     const members = this.data.members.filter(m => m.roleId && !m.roleCustomized);
-    if (!members.length || this.finished) return { updated: 0, deferred: false };
+    if (!members.length || this.archived) return { updated: 0, deferred: false };
     if (this.running || this.run?.active) {
       this.pendingRoleSync = { roleLibrary, lang };
       return { updated: 0, deferred: true };
@@ -808,7 +1034,7 @@ export class Space extends EventEmitter {
     this.memoryService.archiveEvent(ev); // 同步订阅者收到事件时已经可以读取原话
     if (this.deleted || this.closing) return;
     this.emit('event', ev);
-    if (this.pendingRoleSync && (ev.type === 'round_end' || (ev.type === 'run' && this.isTask && !this.run?.active))) {
+    if (this.pendingRoleSync && (ev.type === 'round_end' || (ev.type === 'thread' && ev.event.type === 'state' && !this.running) || (ev.type === 'run' && this.isTask && !this.run?.active))) {
       const { roleLibrary, lang } = this.pendingRoleSync;
       this.pendingRoleSync = null;
       this.syncRoleLanguage(roleLibrary, lang);
@@ -842,6 +1068,8 @@ export class Space extends EventEmitter {
     this.deleting = true;
     try {
       this.stop();
+      this.threads.shutdown();
+      this.stopProposals();
       this.importController?.abort();
       this.distillController?.abort();
       this.memoryService.abort();
@@ -862,16 +1090,39 @@ export class Space extends EventEmitter {
   toMarkdown() {
     const d = this.data;
     const lines = [`# ${d.title}`, '', tr('- 成员：{0}', [d.members.map((m) => `${m.name}（${m.engineLabel}）`).join('、')]), tr('- 共享文件夹：{0}', [this.workspacePath])];
-    if (this.run) lines.push(tr('- 目标：{0}', [this.run.data.objective.replace(/\s+/g, ' ').slice(0, 300)]));
     lines.push('', '---', '');
-    for (const m of d.messages) {
-      if (m.passed || (!m.text && !m.changes?.length && !m.attachments?.length && !m.actions?.length)) continue;
+    const append = (m, heading = '###') => {
+      if (m.kind === 'thread') {
+        const thread = d.threads?.find(t => t.id === m.threadId);
+        if (thread) lines.push(tr('讨论串 · {0}', [thread.title]), '');
+        return;
+      }
+      const proposal = m.decision?.type === 'propose' && m.decision.objective;
+      if (m.passed || (!m.text && !proposal && !m.changes?.length && !m.attachments?.length && !m.actions?.length)) return;
       const time = new Date(m.ts).toLocaleString(getLanguage(), { hour12: false });
       const who = m.kind === 'user' ? tr('我') : m.kind === 'summary' ? tr('{0}（总结）', [m.name]) : m.kind === 'task' ? tr('{0}（任务「{1}」的总结）', [m.name, m.title]) : m.name;
-      lines.push(`### ${who}　<small>${time}</small>`, '');
+      lines.push(`${heading} ${who}　<small>${time}</small>`, '');
       if (m.text || m.attachments?.length) lines.push(attachmentText(m), '');
+      if (proposal) lines.push(tr('- 目标：{0}', [proposal]), '');
       if (m.actions?.length) lines.push(tr('> 运行了：{0}', [m.actions.join(tr('、'))]), '');
       if (m.changes?.length) lines.push(tr('> 修改了：{0}', [m.changes.map((c) => c.path).join('、')]), '');
+    };
+    if (this.isTask && d.runs.length) {
+      const groups = Map.groupBy(d.messages, m => m.roundId || d.runs[0].id);
+      d.runs.forEach((r, i) => {
+        const [title, ...rest] = r.objective.split('\n');
+        lines.push('## ' + tr('第 {0} 轮 · {1}', [i + 1, title]), '', ...rest, '');
+        for (const m of groups.get(r.id) || []) append(m);
+      });
+    } else {
+      for (const m of d.messages) append(m);
+    }
+    if (this.isTask && d.threads?.length) {
+      lines.push('## ' + tr('附录 · 讨论串'), '');
+      for (const thread of d.threads) {
+        lines.push('### ' + thread.title, '');
+        for (const m of thread.messages) append(m, '####');
+      }
     }
     return lines.join('\n');
   }

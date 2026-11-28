@@ -441,6 +441,16 @@ export function recordPlanDecisions(memory, run) {
     add(user ? 'user' : 'default', clarificationDecision(q, c.answers), user ? tr('规划前澄清中你的回答') : tr('规划前澄清按默认通过'), c.resolvedAt, user);
   }
   for (const assumption of run.assumptions || []) add('default', assumption, tr('规划时的默认假设'), Date.now(), false);
+  if (run.dispute?.resolvedAt != null) {
+    const sources = new Set(memory.entries().filter(e => e.type === 'decision').flatMap(e => e.source.tasks || []));
+    for (const item of run.dispute.items) {
+      const ref = run.id + '/dispute/' + item.id;
+      if (sources.has(ref)) continue;
+      const side = item.sides.find(s => s.memberId === item.choice);
+      batch.push({ type: 'decision', origin: 'user', confirmedBy: 'user', text: tr('{0}：{1}', [item.topic, item.custom ?? side.view]),
+        reason: side?.why || tr('互审分歧中你的裁决'), at: run.dispute.resolvedAt, source: { tasks: ['plan', ref] } });
+    }
+  }
   if (batch.length) memory.append(batch);
 }
 

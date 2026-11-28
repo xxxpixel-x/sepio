@@ -68,8 +68,8 @@ test('任务的规划、派活和总结分别记到执行成员名下', async (t
     assert.ok(sink.usage?.input > 0 && sink.usage.output > 0);
   }
   assert.deepEqual(summarize(space.data), {
-    [alice.id]: mockTotal(plan.usage, attempts[0].usage, attempts[2].usage, run.summary.usage),
-    [bob.id]: mockTotal(review.usage, attempts[1].usage),
+    [alice.id]: mockTotal(plan.usage, attempts[0].usage, attempts[2].usage, run.tasks[1].verify[0].usage, run.summary.usage),
+    [bob.id]: mockTotal(review.usage, attempts[1].usage, run.tasks[0].verify[0].usage, run.tasks[2].verify[0].usage),
   });
 });
 

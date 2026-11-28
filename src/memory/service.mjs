@@ -23,7 +23,7 @@ export function createMemoryService(host) {
   let failStreak = 0;
 
   const autoEnabled = () => host.memoryAuto && host.auto !== false;
-  const stopped = () => host.deleting || host.deleted || host.closing;
+  const stopped = () => host.deleting || host.deleted || host.closing || host.archived;
   const changed = () => host.emit({ type: 'memory_changed' });
 
   function archiveMessage(msg, { overwrite = false } = {}) {
@@ -98,6 +98,38 @@ export function createMemoryService(host) {
     const before = memory.latestId;
     recordPlanDecisions(memory, plan);
     if (memory.latestId > before) changed();
+  }
+
+  function recordRoundSummary(round) {
+    const messages = host.allMessages.filter(m => m.kind === 'summary' && m.roundId === round.id && !m.error && m.text?.trim());
+    // 老数据可能只存有 run.summary。优先引用对话中的原文编号，重启时按出处去重。
+    if (!messages.length && round.summary?.text?.trim() && !round.summary.error && !round.summary.streaming) {
+      messages.push({ text: round.summary.text, ts: round.finishedAt || round.updatedAt });
+    }
+    if (!messages.length) return;
+    const records = memory.entries().filter(e => e.type === 'result' && e.task === round.id);
+    const fresh = messages.filter(m => !records.some(e => m.seq ? e.source.messages?.includes(m.seq) : e.text === m.text));
+    if (fresh.length) {
+      memory.append(fresh.map(m => ({ type: 'result', task: round.id, text: m.text, at: m.ts,
+        source: { tasks: [round.id], ...(m.seq && { messages: [m.seq] }) } })));
+      changed();
+    }
+  }
+
+  function recordDropped(item) {
+    const existing = memory.active().find(e => e.type === 'rejected' && e.source.ideaId === item.id);
+    if (existing) return existing;
+    const ref = item.ref || {};
+    const source = { ideaId: item.id };
+    if (ref.seq) source.messages = [ref.seq];
+    if (ref.taskId) {
+      const task = host.taskRef(ref.roundId, ref.taskId);
+      source.tasks = [ref.attempt ? task + '/' + ref.attempt : task];
+    } else if (!ref.seq && ref.roundId) source.tasks = [ref.roundId];
+    const [entry] = memory.append([{ type: 'rejected', text: item.text, origin: 'user', confirmedBy: 'user',
+      reason: tr('你在待议清单中选择了不做'), at: host.clock.now(), source }]);
+    changed();
+    return entry;
   }
 
   function approvedKey() {
@@ -250,7 +282,7 @@ export function createMemoryService(host) {
 
   function applyAction(entryId, body = {}) {
     if (host.deleting || host.deleted) throw Object.assign(new Error(tr('这个空间正在删除，请稍等')), { status: 409 });
-    if (host.finished) throw Object.assign(new Error(tr('这个任务已经结束，不能修改记忆库')), { status: 409 });
+    if (host.archived) throw Object.assign(new Error(tr('空间已归档')), { status: 409 });
     if (!Number.isSafeInteger(entryId) || entryId < 1) throw Object.assign(new Error(tr('条目编号不合法')), { status: 400 });
     const action = typeof body?.action === 'string' ? body.action.trim() : '';
     const result = manualRecord(action, entryId, memory.entries(), body);
@@ -302,7 +334,7 @@ export function createMemoryService(host) {
   function archiveEvent(ev) {
     if (ev.type === 'snapshot') archiveSnapshot();
     else if ((ev.type === 'message' || ev.type === 'message_done') && ev.message) {
-      archiveMessage(ev.message, { overwrite: ev.message.kind === 'import' && ev.type === 'message_done' });
+      archiveMessage(ev.message, { overwrite: (ev.message.kind === 'import' || !!ev.message.decisionRevision) && ev.type === 'message_done' });
     }
   }
 
@@ -314,8 +346,12 @@ export function createMemoryService(host) {
     } else if (action === 'debounced') schedule();
   }
 
-  function restore(plan) {
-    if (plan) recordPlanDecisions(memory, plan);
+  function restore(runs) {
+    for (const round of runs) {
+      recordPlanDecisions(memory, round);
+      recordApproved(host.memoryTasks?.(round) || round.tasks || []);
+      recordRoundSummary(round);
+    }
     approvedSeen = approvedKey();
     if (autoEnabled() && (host.allMessages.length || host.recapTargetSeq > host.recap.uptoSeq || host.pendingHandoffNotes.length || memory.state().retrySeqs.length)) {
       schedule();
@@ -342,7 +378,7 @@ export function createMemoryService(host) {
   }
 
   return {
-    memory, archiveMessage, archiveSnapshot, archiveEvent, rollover, resolveWriter, recordApproved, recordPlan, approvedKey,
+    memory, archiveMessage, archiveSnapshot, archiveEvent, rollover, resolveWriter, recordApproved, recordPlan, recordRoundSummary, recordDropped, approvedKey,
     backlog, clearTimer, schedule, organize: organizeMemory, recordOrganizerRun, applyAction, view, trigger, onEvent, restore,
     updateSettings, addHandoff, abort,
     get autoEnabled() { return autoEnabled(); },

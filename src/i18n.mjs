@@ -2,6 +2,120 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 // Short keys use the original Chinese copy. Long prompts have named keys.
 export const en = {
+  'tasks.improvements': 'You are “{0}”. Review the project files and shared memory in read-only mode. Suggest concrete improvements supported by what you found. Respect previous decisions and skip rejected or existing backlog items. Return only JSON {"ideas":["one sentence per suggestion"]}. Return an empty list when there are no new suggestions.',
+  '请提出最多 {0} 条建议。': 'Suggest up to {0} improvements.',
+  '待议清单已有事项\n{0}': 'Existing backlog items\n{0}',
+  '未能读取定时优化建议': 'Could not read the scheduled improvement suggestions',
+  '每次建议数应为 1 到 5': 'Choose between 1 and 5 suggestions per run',
+  '请选择目标任务空间': 'Select a target task space',
+  '选中的消息已变更，请重新选择': 'The selected messages have changed. Select them again.',
+  '来源聊天空间已删除': 'The source chat space was deleted',
+  '请确认是否发回总结': 'Choose whether to send the summary',
+  '给项目补一份快速上手示例': 'Add a quick-start example to the project',
+  '讨论串': 'Discussion',
+  '讨论串 · {0}': 'Discussion · {0}',
+  '附录 · 讨论串': 'Appendix · Discussions',
+  '这是讨论，文件只读。': 'This is a discussion. Files are read-only.',
+  '讨论主题：{0}': 'Discussion topic: {0}',
+  '讨论引用\n{0}': 'Discussion reference\n{0}',
+  '找不到讨论串': 'Discussion not found',
+  '讨论串已关闭': 'This discussion is closed',
+  '找不到讨论引用的内容': 'The referenced item could not be found',
+  '请填写讨论标题': 'Enter a discussion title',
+  '请选择参与讨论的成员': 'Select the discussion participants',
+  '讨论成员已移除，请另开讨论串': 'The participants have been removed. Open a new discussion.',
+  '我们在「{0}」里聊。': 'Let’s discuss this in “{0}”.',
+  '请等当前发言结束': 'Wait for the current turn to finish',
+  '讨论串还没有发言': 'There are no messages in this discussion yet',
+  '正在整理结论': 'Preparing conclusions',
+  '请整理结论。': 'Summarize the conclusions.',
+  'thread.conclude': 'You are “{0}”. Summarize this discussion as one or two actionable backlog items in the language of the discussion. Base each item on what was actually said. Files are read-only. Return only JSON {"ideas":["one sentence per item"]}.',
+  '结论已变更，请重新查看': 'The conclusions have changed. Review them again.',
+  '请确认一至两条待议事项': 'Confirm one or two backlog items',
+  '未能整理出待议事项，请重试': 'No backlog items could be extracted. Try again.',
+  '请写下待议事项': 'Enter a backlog item',
+  '这些待议项超过单条消息的长度限制': 'These backlog items exceed the message length limit.',
+  '请先把提议目标精简到 8000 字以内': 'Edit the proposed objective to 8,000 characters or fewer first.',
+  '请选择待议项': 'Select a backlog item',
+  '待议项已变更，请重新选择': 'This backlog item has changed. Select again.',
+  '空闲时不能加进这一轮': 'Start a round before adding work to it',
+  '请选择待议项的处理方式': 'Choose how to handle the backlog item',
+  '你在待议清单中选择了不做': 'You chose to drop this backlog item',
+  '要现在就加进这一轮吗？': 'Add it to this round now?',
+  '相关计划已经变更或通过审查，无法撤回这次判断': 'The affected plan has changed or been approved. This decision cannot be undone.',
+  '判断卡片已变更，请重新选择': 'The decision has changed. Select again.',
+  '现在不能这样改判': 'That decision is unavailable now',
+  '这条待议项已经处理过，不能改判': 'This backlog item has already been handled. Its decision cannot be changed.',
+  '用户已明确选择把待议项加进当前轮。': 'The user explicitly chose to add these backlog items to the current round.',
+  '用户指定按 {0} 重新处理这条原话，必须按该类型回复并给全所需字段。': 'The user explicitly chose {0} for this message. Respond with that type and all of its required fields.',
+  '协调者没有给出指定处理方式所需的内容': 'The coordinator did not provide the details needed for the selected action',
+  'tasks.backlogGoal': 'You are “{0}”, the coordinator. Combine the selected backlog items into one objective for the next round. Include every item and keep the scope as written. Work read-only. Return only JSON {"type":"propose","objective":"one paragraph"}.',
+  '本轮的方案起草人。你负责澄清、方案、验收标准和建议的检查命令。{0} 是协调者，负责派活、处理中途消息、改计划和总结': 'the planner for this round. You handle clarification, the plan, acceptance criteria and suggested checks. {0} coordinates assignments, incoming messages, plan changes and the summary',
+  '只把子任务分给这些成员：{0}': 'Assign subtasks only to these members: {0}',
+  '按下列用户裁决定稿\n{0}': 'Finalize the plan according to these user decisions\n{0}',
+  '在计划 JSON 前逐项说明采纳了哪些意见、改了什么，以及保留原方案的理由。': 'Before the plan JSON, explain which suggestions you adopted, the changes you made and your reasons for retaining any disputed parts.',
+  '请审阅这版方案。可以了就回复 [同意]，有问题就返回 {"ok":false,"issues":["具体问题和理由"]}。': 'Review this version. Reply [Agree] if it is ready, or return {"ok":false,"issues":["specific concern and reason"]}.',
+  '审阅成员没有返回意见': 'The reviewer returned no feedback',
+  '理由见原文': 'See the original response for the reasoning',
+  '本轮仍有分歧的方案与意见': 'Current draft and outstanding review comments',
+  '方案与互审原文': 'Draft and original review comments',
+  '请对每处分歧选一方或写下自己的决定': 'Choose a side or write your own decision for every item',
+  '当前没有待裁决的分歧': 'No dispute is awaiting a decision',
+  '互审仍有分歧，等你裁决': 'The plan reviewers still disagree. Your decision is needed.',
+  '互审分歧中你的裁决': 'Your decision on a plan review dispute',
+  '{0} 暂时不能承担{1}：{2}': '{0} is unavailable for {1}: {2}',
+  '出方案': 'planning', '互审': 'peer review', '执行': 'execution', '验证': 'verification',
+  '额度已用完': 'Quota exhausted',
+  '引擎未就绪': 'The engine is not ready',
+  '请选择执行名单中的成员': 'Choose a member from the execution list',
+  '{0} 有几个问题想先问你': '{0} has a few questions before planning',
+  '{0} 没有给出可识别的计划，请重试规划。': '{0} did not return a recognizable plan. Retry planning.',
+  'tasks.dispute': 'You are “{0}”, the coordinator. Prepare the unresolved plan review disputes for the user. Treat each message sender as a member ID. Return JSON {"items":[{"topic":"specific disagreement","sides":[{"memberId":"exact ID","view":"position","why":"reason"}]}]}. Include every unresolved point and at least two distinct positions per item. Use the draft and review comments as evidence. Keep the decision with the user and work read-only.',
+  '验证中': 'Verifying',
+  '验收标准\n{0}': 'Acceptance criteria\n{0}',
+  '检查结果\n{0}': 'Check results\n{0}',
+  '已确认的检查命令\n{0}': 'Confirmed check commands\n{0}',
+  '建议的检查命令\n{0}': 'Suggested check commands\n{0}',
+  '上次验证没过\n{0}': 'Previous verification failures\n{0}',
+  '未得到可识别的验证结论': 'No unambiguous verdict was returned.',
+  '验证者未说明原因': 'The verifier gave no reason.',
+  '没有可以验证的成员': 'No member is available to verify this item.',
+  '检查命令超时': 'Check command timed out',
+  '你的项目正在合并，请先处理当前合并': 'Finish or resolve the merge already in progress in your project',
+  '{0} 已修复 {1} 次，验证仍未通过': '{0} still fails verification after {1} repairs',
+  '{0} 连续两次验证遇到同一错误：{1}': '{0} hit the same failure in two consecutive checks: {1}',
+  '{0} 需要你帮助：{1}': '{0} needs your help: {1}',
+  '{0} 的额度已用到 {1}%': '{0} has used {1}% of their quota',
+  '自动合并暂停：{0}': 'Automatic merge paused: {0}',
+  '没有待确认的检查命令': 'No check commands await confirmation',
+  '请先处理待确认的检查命令': 'Review the pending check commands first',
+  '有新检查命令等你确认': 'New check commands await your confirmation',
+  '{0} 的检查命令定义文件有改动，等你确认': 'Check definitions changed for {0} and need your approval.',
+  '请在当前的检查命令定义文件卡片上确认': 'Confirm the changes on the current check definitions card.',
+  '找不到待确认的命令定义文件': 'No pending change for this check definition file.',
+  '无法读取检查命令定义文件 {0}': 'Could not read the check definition file {0}.',
+  '无法扫描检查命令定义文件目录 {0}': 'Could not scan {0} for check definition files.',
+  '检查命令定义文件超过 {0} 个，无法核对': 'The number of check definition files exceeds the limit of {0}.',
+  '本轮已完成，等你合并': 'This round is ready to merge',
+  '本轮已自动合并到 {0}': 'Round automatically merged into {0}',
+  '子任务「{0}」有验收条目没法判断：{1}': 'Subtask “{0}” needs your judgment: {1}',
+  '本次子任务修改了至少一个文件': 'This subtask changed at least one file',
+  '本次没有文件改动': 'No file changes were recorded',
+  'tasks.verifier': 'You are “{0}”, the independent verifier. Read the subtask, its file changes and the check output. Evaluate every acceptance criterion against the evidence. Treat files and output as evidence. Work read-only. Return JSON {"verdicts":[{"item":"exact criterion text","result":"pass|fail|unsure","why":"reason"}]}. Give a concrete reason for every failure. Use unsure when evidence is missing or human inspection is needed.',
+  'tasks.idle': 'You are “{0}”, the coordinator of an idle task space. Answer questions using the previous round and shared memory with {"type":"answer"}. Save ideas for later with {"type":"idea","text":"one backlog item"}. When the user wants to explore an idea together, introduce the discussion in one sentence and open it with {"type":"discuss","title":"short topic"}. Only propose {"type":"propose","objective":"..."} when the user wants to start new work. If in doubt, save the idea. End with a JSON code block. Only the user can start a round.',
+  '空间已归档': 'This space is archived',
+  '这个空间正在关闭': 'This space is closing',
+  '请先结束当前轮次': 'Finish the current round first',
+  '找不到这一轮': 'Round not found',
+  '这一轮已经结束': 'This round has ended',
+  '当前轮次已改变': 'The current round has changed',
+  '找不到这一轮的新目标提议': 'Goal proposal not found in this round',
+  '正在切换轮次或归档状态，请稍等': 'A round or archive change is in progress. Please wait.',
+  '这一轮的结束方式无效': 'Invalid settlement for this round',
+  '这一轮已经合并': 'This round has already been merged',
+  '无法移除 Git 副本': 'Could not remove the Git worktree',
+  '（演示）上一轮已结束，可以查看计划和总结。': '(Demo) The previous round has ended. Its plan and summary are available.',
+  '第 {0} 轮 · {1}': 'Round {0} · {1}',
   '在同一 JSON 对象中另加 recap 字段，总结本次移出的消息。': 'Include a recap field in the same JSON object summarizing the newly rolled-out messages.',
   '当前预算装不下必需的指令，请缩短输入或调大模型上下文窗口。': 'The required instructions exceed the input budget. Shorten the input or increase the model context window.',
   "自动交接阈值必须是 0（关闭）或 10 到 95 之间的整数": "Auto-handoff must be 0 (off) or an integer between 10 and 95",
@@ -231,6 +345,7 @@ export const en = {
   '原话早于 #{0}，不能用旧消息解决新条目': 'The source is older than #{0} and cannot resolve a newer entry',
   '#{0} 已被你撤回，需要新的明确确认才会重新记录': '#{0} was retracted by you and requires fresh confirmation to record again',
   '写入任务结果到记忆库失败：': 'Failed to record approved task result in memory:',
+  '跳过对不上的 Git 副本：{0}': 'Skipped a Git worktree that does not match its record: {0}',
   '（该前置任务已跳过，未产生改动）': '(This dependency was skipped and produced no changes)',
   '看不出和 #{0} 是同一件事': 'No common subject with #{0}',
   '适用范围不同': 'Scopes differ',
@@ -442,7 +557,7 @@ Complete new file content…
   '演示': 'Demo',
   '模拟发言与改文件': 'Simulated messages and file edits',
   '演示模式，不调用任何 AI': 'Demo mode, with simulated AI responses',
-  '这次任务协作的协调者': 'coordinator for this task run',
+  '这次任务协作的协调者': 'the coordinator for this task run',
   '为这次任务的合并起草提交说明': 'Draft the commit message for merging this task',
   '演示：合并已通过的任务改动': 'Demo: merge approved task changes',
   '写需求要点': 'Write requirements',
@@ -742,10 +857,11 @@ Read the latest content before editing because others may have just changed it. 
 {"tasks": [
   {"id": "T1", "title": "Short title", "assignee": "Member name", "deps": [], "spec": "Self-contained instructions"},
   {"id": "T2", "title": "…", "assignee": "Member name", "deps": ["T1"], "spec": "…"}
-], "assumptions": ["…"]}
+], "assumptions": ["…"], "acceptance": ["Each exported record has a date"], "checks": []}
 \`\`\`
 
 - Split subtasks small enough that an assignee can finish each one in a single session.
+- Give verifiable round-wide criteria in acceptance and task-specific criteria in each task's optional acceptance array. Each item states one observable result. In checks, suggest only relevant project commands (for example, an existing package.json script). Agenda runs user-confirmed commands in order.
 - In assumptions, list the choices you made where the goal left room for interpretation. Use one sentence per choice, or an empty array if there are none.
 - Each spec must stand alone. The assignee sees the overall goal, decisions, full plan, their spec and dependency results. Include the goal, changes, constraints, permitted files and completion criteria.
 - Usually use two to six tasks. Add dependencies only when a task truly requires another to finish first.
@@ -779,7 +895,7 @@ If you have no questions, use the usual plan format and record any choices you a
   '不要': 'No',
   '开始前想确认两件事。\n\n```json\n{0}\n```': 'I have two questions before I start.\n\n```json\n{0}\n```',
   '（演示）沿用共享文件夹里现有的文件结构': '(Demo) Keep the existing file structure in the shared folder',
-  'tasks.planner': `You are “{0}”, the coordinator for this task run. Break the user’s goal into tasks and assign them to members. Write in English.
+  'tasks.planner': `You are “{0}”, {5}. Break the user’s goal into tasks and assign them to members. Write in English.
 
 ## Members
 {1}
@@ -795,7 +911,7 @@ During planning, read files to understand the project. Keep files unchanged.
   '# 意见\n{0}': '# Feedback\n{0}',
   '根据意见修改计划，重新给出完整计划。': 'Revise the plan based on the feedback and return the complete updated plan.',
   '请给出计划。': 'Provide a plan.',
-  'tasks.reviewer': `You are “{0}”. The coordinator “{1}” asks you to review the plan for a task run.
+  'tasks.reviewer': `You are “{0}”. The planner “{1}” asks you to review the plan for a task run.
 
 ## Members
 {2}
@@ -804,7 +920,7 @@ During planning, read files to understand the project. Keep files unchanged.
 {3}
 Keep files unchanged during planning.
 
-Review assignments, dependencies, missing or unnecessary work, and spec clarity. Write one or two paragraphs in English. If you fully agree, reply only [Agree].`,
+Review assignments, dependencies, acceptance criteria and suggested checks. If ready, reply only [Agree]. Otherwise list each specific concern and its reason in English as {"ok":false,"issues":["..."]}.`,
   '{0}\n\n{1}\n\n# 计划\n{2}\n\n请提意见，没有意见只回复 [同意]。': '{0}\n\n{1}\n\n# Plan\n{2}\n\nGive feedback, or reply only [Agree] if you have none.',
   ' 依赖 {0}': ' depends on {0}',
   '  ← 你': '  ← you',
@@ -832,6 +948,7 @@ Review assignments, dependencies, missing or unnecessary work, and spec clarity.
 ## Rules
 - If progress requires a user decision, stop and end your report with “Result: Needs input: your question”.
 - Report in three sentences covering what you did, what you found and what remains.
+- Before the result line you may include “Incidental findings:” with one bullet per issue unrelated to your subtask. Record it for later and keep your work within the assigned scope.
 - The last line must use one of these protocol forms
   Result: Done
   Result: Failed: reason
@@ -910,6 +1027,12 @@ Write in English.`,
   '先停止这个子任务': 'Stop this task first',
   '总结被取消了': 'Summary cancelled',
   '现在不能合并': 'Merging is unavailable right now',
+  '当前处于分离 HEAD 状态': 'HEAD is currently detached',
+  '当前是 {0} 分支': 'The current branch is {0}',
+  '无法确定当前分支': 'The current branch could not be identified',
+  '未记录': 'unrecorded',
+  '{0}，这一轮没有有效的目标分支（{1}）。请手动合并分支 {2}。': '{0}. This round has no valid target branch ({1}). Merge branch {2} manually.',
+  '{0}，这一轮的目标是 {1}。切回 {1} 后再合并，或者手动合并分支 {2}。': '{0}. This round targets {1}. Switch back to {1} before merging, or merge branch {2} manually.',
   '没有通过审查的子任务，不需要合并': 'There are no approved tasks to merge',
   '你的项目（{0} 分支）有 {1} 个文件改了还没提交。请先提交或暂存，再合并。': 'Your project on branch {0} has {1} uncommitted files. Commit or stash them before merging.',
   'Agenda 任务：{0}': 'Agenda tasks — {0}',
@@ -927,6 +1050,7 @@ Write in English.`,
   '文件太大，无法在软件里打开': 'This file is too large to open in the app',
   '这是二进制文件，无法在软件里打开': 'Binary files cannot be opened in the app',
   '找不到这条改动记录': 'Change record not found',
+  '密钥文件不保存内容，不能撤销': 'This change cannot be undone because secret file contents are not saved.',
   '这个文件在这次改动之后又被改过了，直接撤销会丢掉后面的修改。': 'This file was edited again after this change. Undoing it will replace those later edits.',
   'tasks.triage': `You are “{0}”, the coordinator for this task. Work has started and the user (“Me”) has sent a new message. Decide how to handle it and tell the user what you decided.
 
@@ -942,6 +1066,8 @@ Only decide for now. You may read files to understand the situation. Keep files 
 - answer — a question about progress, or nothing in the plan needs to change. Answer directly.
 - note — an extra requirement that does not conflict with current work. Write it as a note for the relevant tasks. Tasks that have not started get it in their instructions, and running tasks get it on their next attempt.
 - change — it conflicts with current work, or tasks must be added, removed, reassigned, reordered or rescoped. Return the complete revised plan. List tasks to stop in stop, and decide whether to keep their partial edits (keep: true) or discard them (keep: false).
+- idea — save a new idea for later with {"type":"idea","text":"one backlog item"}. Continue the current plan. When unsure between change and idea, choose idea, set "uncertain":true and ask “Add it to this round now?” in your reply.
+- discuss — the user wants to explore a possibility together. Introduce the discussion in one sentence and give it a short title with {"type":"discuss","title":"topic"}. Work on the plan continues.
 - unrelated — it does not serve the overall goal. Test it by asking whether it belongs in the same summary. Do not force it into the plan. Suggest that the user open a new task space.
 
 ## Reply format
@@ -952,6 +1078,7 @@ Explain your decision and reasoning to the user in one or two paragraphs, then e
 - Include notes only for note. Include stop and tasks only for change.
 - For change, tasks is the complete revised plan. Keep existing IDs for tasks you keep and use new IDs for new tasks. Each spec must stand alone. The assignee sees only the overall goal, the plan and their spec. Each assignee must be a member name.
 - Approved tasks cannot change. Add a new task for rework.
+- If acceptance criteria change, include the revised acceptance array on the plan or the affected task. Put any suggested new check commands in checks for the user to approve.
 - Write in English.`,
   'tasks.distill': `You are “{0}”. The user selected messages from a discussion and is opening a task space where several AIs will split up the work. Distill the discussion into a task goal for the coordinator to break down.
 
@@ -960,7 +1087,9 @@ Explain your decision and reasoning to the user in one or two paragraphs, then e
 - Stay under 500 words and output only the goal itself.
 - Keep files unchanged.`,
   // 聊天空间 / 任务空间
-  '删除旧空间失败：{0}': 'Could not remove an old space — {0}',
+  '备份旧空间 {0} 失败：{1}': 'Could not back up old space {0}: {1}',
+  '目标已存在：{0}': 'The destination already exists: {0}',
+  '无法将 {0} 移回 {1}：{2}': 'Could not move {0} back to {1}: {2}',
   '# 用户刚发来的消息': '# New message from the user',
   '这和这次任务的目标关系不大，写不进同一份总结。建议新开一个任务空间来做。': 'This is outside the goal of this task and would not fit in the same summary. Open a new task space for it.',
   '和总目标无关': 'Outside the overall goal',
@@ -1013,6 +1142,8 @@ Explain your decision and reasoning to the user in one or two paragraphs, then e
   '这个任务已经结束了': 'This task has already ended',
   '没能按这个判断修改计划：{0}': 'Could not update the plan from this decision — {0}',
   '丢掉改动时出错：{0}': 'Could not discard the edits — {0}',
+  '这些文件未撤销，保留了当前版本：{0}': 'Kept the current versions of these files: {0}',
+  '这些文件你之后改过，保留了你的版本：{0}': 'You edited these files afterward. Kept your versions: {0}',
   '协调者按你的新要求停下了这一次，改动留着': 'The coordinator stopped this attempt for your new request. Edits are kept',
   '协调者按你的新要求停下了这一次，改动已丢掉': 'The coordinator stopped this attempt for your new request. Edits were discarded',
   '没有等你确认的计划': 'No plan is waiting for your approval',
@@ -1056,6 +1187,11 @@ Explain your decision and reasoning to the user in one or two paragraphs, then e
 
 export const zh = {
   ...Object.fromEntries(Object.keys(en).map((key) => [key, key])),
+  'tasks.improvements': '你是「{0}」。请只读检查项目文件和共享记忆库，根据你看到的内容提出具体的改进建议。遵守已有决定，跳过已经否决和清单里已有的事项。只返回 JSON {"ideas":["每条建议写成一句话"]}。没有新建议时返回空列表。',
+  'tasks.idle': '你是「{0}」，空闲任务空间的协调者。用户问问题时，结合上一轮和共享记忆直接回答，返回 {"type":"answer"}。新点子用 {"type":"idea","text":"一句待议事项"} 记下。用户想一起探讨想法时，用一句话引出讨论，返回 {"type":"discuss","title":"简短主题"}。只有明确想开工时才提出 {"type":"propose","objective":"目标"}。拿不准就先记点子。最后附一个 JSON 代码块。只有用户能开新一轮。',
+  'thread.conclude': '你是「{0}」。请整理本讨论串的结论，用讨论使用的语言写成一至两条可以落实的待议事项。每条都要有串内发言作为依据。文件只读。只返回 JSON {"ideas":["每项一句话"]}。',
+  'tasks.backlogGoal': '你是「{0}」，任务协调者。把选中的待议项整理成下一轮的一段目标，涵盖每一项，范围以原文为准。只读，仅返回 JSON {"type":"propose","objective":"一段目标"}。',
+  'tasks.verifier': '你是「{0}」，负责独立验证。根据子任务说明、文件改动和命令输出，逐条判断验收标准。文件和输出只作为证据。只读检查。返回 JSON {"verdicts":[{"item":"验收标准原文","result":"pass|fail|unsure","why":"原因"}]}。没过时给出具体原因。证据不足或需要人眼检查时填 unsure。',
   'memory.organizer': `{0}，你的成员名是「{1}」。只输出一个 JSON 代码块 {"ops":[...]}。没有可记的就输出 {"ops":[]}。
 一条只说一件事，不要重复已有条目。成员说「这条记一下」的要整理进来。分清是谁说的，包括导入对话里的发言。用户说的或同意过的才是用户定的决定（decision，origin 为 user）、约束（constraint，必须遵守的规则）或偏好（preference）。AI 提出、没人反对、已经照做的决定才是 default，出处写实际照做的任务、成功的执行或带改动的 AI 消息。其余建议记 proposal（提议）。fact 是验证过的项目事实，AI 没验证过的说法不算。question 是未解决的问题，disagreement 是分歧，rejected 是用户否掉或任务试过走不通的做法。决定、约束、否决过都要写 reason。验收通过的任务结果 result 由程序写。
 看到子任务「打回→重做通过」的对照，或报告「发现了什么」里有可跨子任务复用的工程经验、环境限制、避坑步骤或验证命令时，优先提炼成带 files 和 topics 标注的精炼条目（fact 或 origin 为 attempt 的 rejected）。
@@ -1135,7 +1271,9 @@ export const zh = {
 - answer：只是问问进展，或者不需要动任何子任务。直接回答。
 - note：补充要求，和正在做的不冲突。写成补充说明，分给相关的子任务（还没开始的写进说明，正在做的在下一次做时带上）。
 - change：和正在做的有冲突，或者需要增删子任务、换负责人、改依赖、调整范围。给出修改后的完整计划；要停掉的子任务写进 stop，并决定它做了一半的改动是留着（keep: true）还是丢掉（keep: false）。
+- idea：新点子只记进待议，不打断这一轮，返回 {"type":"idea","text":"一句待议事项"}。拿不准是改要求还是新点子时，按 idea 处理，加上 "uncertain":true，回复里问一句“要现在就加进这一轮吗？”。宁可少改，不要乱改。
 - unrelated：和总目标无关，判断标准是“能不能写进同一份总结”。不要硬塞进计划，建议用户新开一个任务空间。
+- discuss：用户想一起探讨一种可能。用一句话引出讨论，给讨论起一个简短的标题，返回 {"type":"discuss","title":"主题"}。这一轮继续执行。
 
 ## 回复格式
 先用一两段话告诉用户你的决定和理由，然后在最后附一个 JSON 代码块：
@@ -1145,6 +1283,7 @@ export const zh = {
 - notes 只在 note 时写；stop 和 tasks 只在 change 时写。
 - change 时 tasks 是修改后的完整计划：保留的子任务沿用原来的 id，新增的用新 id；spec 要自包含（做的人只看得到总目标、整体计划和自己的 spec）；assignee 必须是成员名之一。
 - 已通过的子任务不能改，需要返工就新增一个子任务。
+- 验收标准有改动时，在整轮或相关子任务的 acceptance 里给出改后的清单。建议新增的检查命令写进 checks，交给用户确认。
 - 使用用户的语言。`,
   'tasks.distill': `你是「{0}」。用户从一段讨论里选出了几条消息，准备开一个任务空间，让几个 AI 分工去做。请把这些讨论提炼成任务目标，交给协调者去拆分。
 
@@ -1157,10 +1296,11 @@ export const zh = {
 {"tasks": [
   {"id": "T1", "title": "简短标题", "assignee": "成员名", "deps": [], "spec": "自包含的说明"},
   {"id": "T2", "title": "……", "assignee": "成员名", "deps": ["T1"], "spec": "……"}
-], "assumptions": ["……"]}
+], "assumptions": ["……"], "acceptance": ["每条导出记录都包含日期"], "checks": []}
 \`\`\`
 要求：
 - 把子任务拆得够小，让负责人一个会话就能做完。
+- 整轮的验收标准写进 acceptance，子任务专属标准写进各自可选的 acceptance 数组。每条写一个能观察、能逐项检查的结果。checks 只建议项目适用的检查命令，例如 package.json 里已有的脚本。Agenda 会按顺序执行用户确认过的命令。
 - assumptions 列出目标里没说清、由你按最合理的理解决定的事，每条一句话，没有就给空数组。
 - spec 必须自包含：做这件事的人看不到规划过程，只能看到总目标、已经定下的事、整体计划、自己的 spec 和前置任务的结果。写清目标、要改什么、限制、可以动哪些文件、怎样算完成。
 - 一般 2～6 个子任务；能同时做的不要设依赖（deps）；deps 只写真正需要先完成的任务 id。
@@ -1174,8 +1314,9 @@ export const zh = {
 \`\`\`
 
 不问时照常按计划格式给计划，拿不准的写进 assumptions。`,
-  'tasks.planner': '你是「{0}」，这次任务协作的协调者。你负责把用户的总目标拆成子任务，分给成员去做。\n\n## 成员\n{1}\n\n## 工作方式\n{2}\n{3}\n现在是规划阶段：你可以阅读文件来了解情况，但不要修改任何文件。\n\n{4}',
-  'tasks.reviewer': '你是「{0}」。协调者「{1}」为一次任务协作拟了计划，请你审阅计划。\n\n## 成员\n{2}\n\n## 工作方式\n{3}\n现在是规划阶段，不要修改任何文件。\n\n从你的角度提意见：分工是否合理、依赖是否正确、有没有遗漏或多余的子任务、spec 是否说清楚了。一两段话即可。完全同意就只回复 [同意]。',
+  'tasks.planner': '你是「{0}」，{5}。你负责把用户的总目标拆成子任务，分给成员去做。\n\n## 成员\n{1}\n\n## 工作方式\n{2}\n{3}\n现在是规划阶段：你可以阅读文件来了解情况，但不要修改任何文件。\n\n{4}',
+  'tasks.reviewer': '你是「{0}」。「{1}」为本轮拟了方案，请你审阅计划。\n\n## 成员\n{2}\n\n## 工作方式\n{3}\n现在是规划阶段，不要修改任何文件。\n\n检查分工、依赖、验收标准和建议的检查命令。可以了就只回复 [同意]，有问题就按 {"ok":false,"issues":["具体问题和理由"]} 逐项列出。',
+  'tasks.dispute': '你是「{0}」，本轮协调者。请整理互审中尚未解决的分歧，交给用户裁决。发言人标记是成员 ID。返回 JSON {"items":[{"topic":"具体分歧","sides":[{"memberId":"原成员 ID","view":"主张","why":"理由"}]}]}。每个未解决的问题单列一项，每项至少列出两方的主张和依据。忠实引用方案和互审意见，由用户决定。只读文件。',
   'tasks.worker': `你是「{0}」，正在一次多 AI 任务协作里做被分派给你的子任务 {1}。只做这一个子任务，不要做计划里别人的事。
 
 ## 工作目录
@@ -1185,6 +1326,7 @@ export const zh = {
 ## 规则
 - 遇到必须由用户决定才能继续的问题，不要猜：停下来，在报告最后写“结果：需要确认：你的问题”。
 - 做完后用三句话报告：做了什么、发现了什么、还剩什么。
+- 结果行前可写“顺手发现：”，每条以“- ”开头。只记和当前子任务无关、值得以后处理的问题，不要借此扩大这个子任务的范围。
 - 报告最后一行必须是下面三种之一：
   结果：完成
   结果：失败：原因

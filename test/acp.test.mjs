@@ -276,7 +276,7 @@ test('chat streams ACP text, tracks permitted workspace edits and resolves appro
 });
 
 test('task space plans, waits for both approvals, writes a file and summarizes over ACP', async (t) => {
-  const space = spaceWithAgent(t, { kind: 'task', objective: 'Write a report', access: 'edit', clarify: false, discuss: false }, '--scenario', 'task');
+  const space = spaceWithAgent(t, { kind: 'task', objective: 'Write a report', access: 'edit', clarify: false, discuss: false, autonomy: 'step' }, '--scenario', 'task');
   await space.startTask();
   await until(() => space.run.data.status, (s) => s === 'plan_review');
   assert.equal(space.run.data.tasks.length, 1);

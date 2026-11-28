@@ -144,15 +144,18 @@ export function buildTurnContext(space, member, opts = {}) {
   const query = pool.findLast((m) => m.kind === 'user')?.text || pool.at(-1)?.text || '';
   const references = [query, ...(since != null ? pool : pool.slice(-3)).map((m) => m.text), recap, handoffNote].join('\n');
   const parts = [];
+  if (space.readOnlyNote) parts.push(space.readOnlyNote);
   if (space.readOnly) parts.push(tr('# 文件暂时只读\n任务空间「{0}」正在依次修改共享文件夹，在它做完之前，这个空间只能阅读文件，不能修改。聊天照常进行。', [escapeTags(space.readOnly.title)]));
-  if (reason === 'only') parts.push(tr('「我」这条只问你（「{0}」），其他成员这次不接话。现在请你回应。', [member.name]));
+  if (opts.instruction) parts.push(opts.instruction);
+  else if (reason === 'only') parts.push(tr('「我」这条只问你（「{0}」），其他成员这次不接话。现在请你回应。', [member.name]));
   else if (reason === 'solo') parts.push(tr('现在请你（「{0}」）回复。', [member.name]));
   else if (reason === 'mention') parts.push(tr('有人 @ 了你。现在请你（「{0}」）回应。', [member.name]));
   else parts.push(tr('现在轮到你（「{0}」）发言。没有要补充的就只回复 {1}。', [member.name, tr(PASS)]));
   const ending = parts.join('\n\n');
   const recapTitle = recapUptoSeq > 0 ? tr('# 前情提要（截至消息 {0}）', [recapUptoSeq]) : tr('# 前情提要');
   return assembleContext({ system, tokenBudget, files: api ? files : null, lines, start, historyChars: member.engine || opts.tokenBudget != null ? Infinity : HISTORY_CHARS,
-    imports: importBlocks || (background ? [{ fullText: background, summaryText: background }] : []),
+    imports: space.background ? [{ fullText: space.background, summaryText: space.background }]
+      : importBlocks || (background ? [{ fullText: background, summaryText: background }] : []),
     handoff: handoffNote ? tr('# 上个会话的交接说明') + '\n' + handoffNote : '',
     recap: recap ? recapTitle + '\n' + recap : '', lastMemoryId: memory?.latestId ?? memory?.entries().at(-1)?.id ?? 0,
     memory: (limits) => memoryForTurn({ memory, memoryDir, query, references, messages: space.messages, sinceId: since != null ? lastMemoryId ?? 0 : undefined, api, canReadMemoryDir }, limits),

@@ -23,6 +23,7 @@ class Element extends EventTarget {
   focus() { document.activeElement = this; }
 }
 const elements = new Map();
+const originalCSS = globalThis.CSS;
 function element(selector) {
   if (!elements.has(selector)) elements.set(selector, new Element());
   return elements.get(selector);
@@ -33,6 +34,7 @@ before(async () => {
     documentElement: new Element(), querySelector: element, hasFocus: () => true, createElement: () => new Element(),
   });
   globalThis.window = new EventTarget();
+  globalThis.CSS ??= { escape: value => String(value).replace(/["\\]/g, '\\$&') };
   globalThis.matchMedia = () => ({ matches: true });
   element('#memberPop').hidden = true;
   const fetch = globalThis.fetch;
@@ -48,6 +50,7 @@ before(async () => {
 after(() => {
   delete globalThis.document;
   delete globalThis.window;
+  if (!originalCSS) delete globalThis.CSS;
   delete globalThis.matchMedia;
 });
 
@@ -130,6 +133,31 @@ function editorFixture(t) {
   const save = () => textarea().dispatchEvent(Object.assign(new Event('keydown'), { key: 's', ctrlKey: true }));
   return { body, open, textarea, type, save, writes, setDisk(value) { disk = value; } };
 }
+
+test('secret history and task details display the same notice without a diff or undo action', async t => {
+  const body = element('#filesBody'), diff = new Element();
+  t.mock.method(body, 'querySelector', selector => selector === '.diff' ? diff : null);
+  const change = { id: 'test-change', path: '.env', by: 'Member', ts: 1, sensitive: true,
+    before: 'fictional before', after: 'fictional after', current: 'fictional current' };
+  state.space = space();
+  files.resetViews();
+  rightbar.setRightbarSpace(state.space);
+  t.after(() => { state.space = null; files.resetViews(); rightbar.setRightbarSpace(null); });
+  files.showView({ type: 'change', ...change });
+  assert.match(body.innerHTML, /data-act="undo" disabled/);
+  assert.doesNotMatch(body.innerHTML, /这个文件之后又被改过/);
+  assert.match(diff.innerHTML, /密钥文件不记录内容/);
+  assert.doesNotMatch(diff.innerHTML, /fictional|data-index/);
+
+  diff.innerHTML = '';
+  tasks.renderTaskDiff(body, { type: 'taskdiff', taskId: 'T1', ...change });
+  assert.match(diff.innerHTML, /密钥文件不记录内容/);
+  assert.doesNotMatch(diff.innerHTML, /fictional|data-index/);
+  const { changeCountsHtml, tr } = await import('../public/js/util.js');
+  assert.equal(changeCountsHtml(change), '');
+  assert.match(changeCountsHtml({ added: 3, removed: 2 }), /\+3.*−2/);
+  assert.equal(tr('密钥文件不记录内容', {}, 'en'), 'Secret file contents are not recorded.');
+});
 
 test('creating a file opens the existing content on conflict without retrying a write', async t => {
   const { textarea } = editorFixture(t);
@@ -278,6 +306,341 @@ test('only running attempts with a numeric start tick, sharing one interval unti
 const detected = [{ id: 'probe', label: 'Probe CLI', defaultName: 'Probe', kind: 'cli', logo: 'codex',
   skills: false, models: ['probe-model'], status: { ready: true, available: true } }];
 
+test('任务选项按行保存命令，三档默认关键点停，最多修几次可设为零', async () => {
+  const { taskOptionsHtml, readTaskOptions } = await import('../public/js/space-form.js');
+  const html = taskOptionsHtml({ checks: ['echo first', 'echo second'], maxFixes: 0 });
+  assert.match(html, /name="autonomy" value="key" checked/);
+  assert.equal(html.match(/name="autonomy"/g).length, 3);
+  assert.match(html, /data-opt="maxFixes"[^>]*value="0"/);
+  assert.match(html, /echo first\necho second<\/textarea>/);
+  const fields = { 'input[name=autonomy]:checked': { value: 'step' }, '[data-opt=checks]': { value: ' echo first\r\n\r\necho second ' },
+    '[data-opt=maxFixes]': { value: '0' }, '[data-opt=maxParallel]': { value: '2' } };
+  const roles = { plan: null, review: [], execute: null, verify: null };
+  assert.deepEqual(readTaskOptions({ querySelector: s => fields[s] }, roles), { autonomy: 'step', checks: ['echo first', 'echo second'],
+    roles, maxFixes: '0', maxParallel: '2' });
+});
+
+test('方案卡片提交编辑后的验收标准和所选命令，暂停卡片继续时携带补充，详情可展开每次的命令输出', async t => {
+  const previous = state.space;
+  t.after(() => { state.space = previous; });
+  const task = { id: 'T1', title: '导出示例', spec: '生成一行示例', assigneeId: 'm', acceptance: ['有表头'], deps: [], attempts: [], status: 'pending' };
+  const run = { id: 'sample-run', objective: '样例导出', createdAt: 100, mode: 'direct', autonomy: 'step', status: 'plan_review',
+    planning: { messages: [] }, planVersion: 1, tasks: [task], acceptance: ['每行有日期'], proposedChecks: ['echo selected', 'echo ignored'] };
+  state.space = { ...space(), kind: 'task', run, runs: [run] };
+  // This fixture has no clarification timer.
+  t.mock.method(document, 'querySelector', s => s === '#taskIntro .cq-timer' ? null : element(s));
+  const intro = element('#taskIntro'), requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => { requests.push([url, JSON.parse(opts.body)]); return Response.json({}); });
+  tasks.renderTaskSpace();
+  assert.match(intro.innerHTML, /data-acceptance[\s\S]*每行有日期[\s\S]*待确认的新检查命令[\s\S]*echo ignored[\s\S]*<b>计划<\/b>/);
+  assert.match(intro.innerHTML, /data-pe="acceptance"[^>]*>有表头/);
+  t.mock.method(intro, 'querySelector', s => s === '[data-acceptance]' ? { value: '每行有日期\n每行有单位' } : null);
+  t.mock.method(intro, 'querySelectorAll', s => s === '[data-command="plan"]:checked' ? [{ value: 'echo selected' }] : []);
+  const send = (type, target) => {
+    const ev = new Event(type);
+    Object.defineProperty(ev, 'target', { value: target });
+    element('#messages').dispatchEvent(ev);
+  };
+  send('input', { dataset: { pe: 'acceptance' }, value: '表头带日期\n列名为单位',
+    closest: s => s === '[data-pi]' ? { dataset: { pi: '0' } } : null });
+  const click = (data, stop) => {
+    const button = { dataset: data, closest: s => s === '[data-tact]' ? button : s === '[data-stop]' ? stop : null };
+    send('click', button);
+  };
+  click({ tact: 'approve-plan' });
+  await settle();
+  const endpoint = '/api/spaces/' + spaceId + '/run/';
+  assert.equal(requests[0][0], endpoint + 'approve-plan');
+  assert.deepEqual(requests[0][1].acceptance, ['每行有日期', '每行有单位']);
+  assert.deepEqual(requests[0][1].tasks[0].acceptance, ['表头带日期', '列名为单位']);
+  assert.deepEqual(requests[0][1].checks, ['echo selected']);
+
+  Object.assign(run, { status: 'executing', paused: true, stops: [{ type: 'fix-limit', taskId: task.id, message: 'T1 已修复 3 次，验证仍未通过' }] });
+  tasks.renderTaskSpace();
+  assert.match(intro.innerHTML, /已修复 3 次[\s\S]*data-tact="resume"/);
+  click({ tact: 'resume', task: task.id, reason: 'fix-limit' }, { querySelector: () => ({ value: '日期采用样例格式' }) });
+  await settle();
+  assert.deepEqual(requests[1], [endpoint + 'resume', { roundId: run.id, taskId: 'T1', type: 'fix-limit', feedback: '日期采用样例格式' }]);
+
+  Object.assign(run, { paused: false, stops: [], hold: { at: 102 } });
+  tasks.renderTaskSpace();
+  assert.match(intro.innerHTML, /data-task-acceptance="T1"[^>]*>有表头/);
+  t.mock.method(intro, 'querySelectorAll', s => s === '[data-task-acceptance]' ? [{ dataset: { taskAcceptance: 'T1' }, value: '列名有日期' }] : []);
+  click({ tact: 'confirm-plan' });
+  await settle();
+  assert.equal(requests[2][0], endpoint + 'confirm-plan');
+  assert.deepEqual(requests[2][1].taskAcceptance, { T1: ['列名有日期'] });
+
+  Object.assign(task, { status: 'review', verify: [
+    { at: 101, checks: [{ cmd: 'echo selected', code: 4, out: 'first <sample>' }], verdicts: [{ item: '表头带日期', result: 'fail', why: '缺少日期' }] },
+    { at: 102, checks: [{ cmd: 'echo selected', code: 0, out: 'second' }], verdicts: [{ item: '表头带日期', result: 'unsure', why: '请核对显示格式' }] },
+  ] });
+  const body = new Element();
+  tasks.renderTaskDetail(body, { detail: task });
+  assert.match(body.innerHTML, /第 2 次验证[\s\S]*没法判断[\s\S]*请核对显示格式[\s\S]*第 1 次验证[\s\S]*缺少日期/);
+  assert.match(body.innerHTML, /<details[^>]*><summary>[^]*?失败<\/span>[^]*?<\/summary>\s*<pre class="log">first &lt;sample&gt;<\/pre><\/details>/);
+  assert.match(body.innerHTML, /data-tact="approve-task"[\s\S]*data-tact="reject-task"/);
+});
+
+test('分歧卡片要求答完每一项，提交卡片所属轮次、所选成员和自写决定', async t => {
+  const { disputeHtml, updateDisputeButton } = await import('../public/js/plan-dispute.js');
+  const previous = state.space;
+  t.after(() => { state.space = previous; });
+  const sides = [{ memberId: 'author', view: '按字母排序', why: '便于查找' }, { memberId: 'peer', view: '按日期排序', why: '方便查新' }];
+  const run = { id: 'fixture-round', status: 'dispute', planning: { messages: [{ memberId: 'author', name: 'Aster' }, { memberId: 'peer', name: 'Beryl' }] },
+    dispute: { items: [{ id: 'D1', topic: '<排序>', sides }, { id: 'D2', topic: '日期格式', sides }] } };
+  state.space = { ...space(), kind: 'task', run };
+  const html = disputeHtml(run, true);
+  assert.match(html, /&lt;排序&gt;[\s\S]*Aster[\s\S]*按字母排序[\s\S]*便于查找[\s\S]*Beryl/);
+  assert.equal(html.match(/data-dispute-custom/g).length, 2);
+  assert.match(html, /data-tact="dispute-resolve" disabled/);
+  const values = [{ side: 'peer' }, { side: '!custom', custom: ' ' }];
+  const blocks = run.dispute.items.map((item, i) => ({ dataset: { disputeItem: item.id },
+    querySelector: s => ({ value: s === 'input:checked' ? values[i].side : values[i].custom || '' }) }));
+  const card = { dataset: { dispute: run.id }, querySelectorAll: () => blocks, querySelector: () => button };
+  const button = { dataset: { tact: 'dispute-resolve' }, closest: s => s === '[data-tact]' ? button : s === '[data-dispute]' ? card : null };
+  updateDisputeButton(card);
+  assert.ok(button.disabled);
+  values[1].custom = ' ISO 日期 ';
+  updateDisputeButton(card);
+  assert.equal(button.disabled, false);
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => { sent.push([url, JSON.parse(opts.body)]); return Response.json({}); });
+  const click = new Event('click');
+  Object.defineProperty(click, 'target', { value: button });
+  element('#messages').dispatchEvent(click);
+  await settle();
+  assert.deepEqual(sent, [['/api/spaces/' + spaceId + '/run/dispute-resolve', {
+    roundId: run.id, choices: { D1: { side: 'peer' }, D2: { custom: 'ISO 日期' } },
+  }]]);
+  run.dispute.resolvedAt = 100;
+  run.dispute.items[0].choice = 'peer';
+  run.dispute.items[1].custom = 'ISO 日期';
+  const history = disputeHtml(run, false);
+  assert.match(history, /已选[\s\S]*ISO 日期/);
+  assert.doesNotMatch(history, /data-tact|<input|<textarea/);
+});
+
+test('改计划卡片列出保留的文件，并转义文件名', t => {
+  const previous = state.space;
+  t.after(() => { state.space = previous; });
+  state.space = { ...space(), kind: 'task', run: { id: 'round' } };
+  const html = tasks.decisionHtml({ roundId: 'round', decision: { type: 'change',
+    stopped: [{ task: 'T1', title: 'Edit', keep: false, keptFiles: ['a.txt', 'x&y.txt', '.env'], unavailableFiles: ['.env'] }] } });
+  assert.match(html, /这些文件你之后改过，保留了你的版本：a\.txt、x&amp;y\.txt/);
+  assert.match(html, /这些文件未撤销，保留了当前版本：\.env/);
+  assert.doesNotMatch(html, /改动已丢掉/);
+});
+
+test('协调者中断和出错时隐藏协议 JSON，完成的回答保留正文里的 JSON 示例', async t => {
+  const { messageHtml } = await import('../public/js/chat.js');
+  const previous = state.space;
+  t.after(() => { state.space = previous; });
+  const run = { id: 'coordinator-round' };
+  state.space = { ...space(), kind: 'task', run };
+  const reply = { kind: 'ai', memberId: 'm', id: 'reply', replyTo: 'question', roundId: run.id,
+    name: 'Member', ts: 1, text: '这句是正文。\n```json\n{"type":"cha' };
+  for (const ending of [{ interrupted: true }, { error: '连接断开' }]) {
+    const html = messageHtml({ ...reply, ...ending });
+    assert.match(html, /这句是正文。/);
+    assert.doesNotMatch(html, /<pre>|&quot;type/);
+  }
+  const answer = { ...reply, decision: { type: 'answer' }, text: '示例\n```json\n{"示例": 1}\n```' };
+  assert.match(messageHtml(answer), /<pre><code>\{&quot;示例&quot;: 1\}<\/code><\/pre>/);
+  const html = messageHtml({ ...answer, error: '写入<失败>' });
+  assert.match(html, /原判断已撤回，新判断没生效：写入&lt;失败&gt;[\s\S]*decision-redo/);
+  assert.equal(html.split('写入&lt;失败&gt;').length, 2);
+});
+
+test('待议卡随条目当前状态决定能否改判，找不到条目时仍可改判', t => {
+  const previous = state.space;
+  t.after(() => { state.space = previous; });
+  const run = { id: 'idea-round' }, item = { id: 'idea', ref: { messageId: 'other' } };
+  state.space = { ...space(), kind: 'task', run, backlog: [item] };
+  const card = { id: 'reply', roundId: run.id, replyTo: 'question', decision: { type: 'idea', ideaId: item.id } };
+  for (const status of ['open', 'next', 'now', 'done', 'dropped']) {
+    item.status = status;
+    assert.equal(tasks.decisionHtml(card).includes('decision-redo'), ['open', 'next'].includes(status), status);
+  }
+  state.space.backlog = [];
+  assert.match(tasks.decisionHtml(card), /decision-redo/);
+  assert.doesNotMatch(tasks.decisionHtml({ ...card, decision: { type: 'idea', memoryId: 'rejected' } }), /decision-redo/);
+});
+
+test('编辑 MCP 换包时普通值照旧带上、密钥要重填，必填错误留在原来的表单', async t => {
+  await import('../public/js/library/extensions.js');
+  const { list } = await import('../public/js/slots.js');
+  const server = { id: 'test-tool', name: 'Fixture', mode: 'readonly', transport: 'stdio', command: 'npx', args: ['-y', 'fixture-old'],
+    env: { CUSTOM: { keyHint: '••••' }, OPTION: 'plain-fixture' }, headers: {}, secretKeys: ['CUSTOM'], removable: true, enabled: true };
+  const patches = [];
+  t.mock.method(globalThis, 'fetch', async (_url, req) => {
+    if (req.method === 'GET') return Response.json({ skills: [], mcp: [server] });
+    const patch = JSON.parse(req.body);
+    patches.push(patch);
+    return patch.env.CUSTOM ? Response.json({}) : Response.json({ error: '请填写 CUSTOM' }, { status: 400 });
+  });
+  const form = new Element();
+  form.elements = { namedItem(name) { return this[name]; } };
+  for (const [key, value] of Object.entries({ ...server, args: '-y\nfixture-new', var0: '', var1: 'plain-fixture' })) {
+    form.elements[key] = { value };
+  }
+  form.elements.args.defaultValue = server.args.join('\n');
+  form.elements.clear0 = form.elements.clear1 = { checked: false };
+  form.querySelector = () => new Element();
+  const dialog = new Element(), save = new Element(), alert = new Element();
+  dialog.querySelector = s => ({ form, '[type=submit]': save, '[role=alert]': alert, '[data-cancel]': new Element() })[s];
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event('close')); };
+  dialog.remove = () => {};
+  t.mock.method(document, 'createElement', () => dialog);
+  const body = document.body;
+  document.body = { append() {} };
+  t.after(() => { document.body = body; });
+
+  const page = new Element();
+  list('library').find(p => p.id === 'extensions').render(page);
+  await settle();
+  const button = { dataset: { lib: 'edit', id: server.id }, closest() { return this; } };
+  const editing = page.onclick({ target: button });
+  assert.match(dialog.innerHTML, /name="var1" value="plain-fixture"/);
+  const submit = () => form.onsubmit({ preventDefault() {} });
+  await submit();
+  assert.ok(dialog.open);
+  assert.equal(alert.textContent, '请填写 CUSTOM');
+  assert.equal(alert.hidden, false);
+  assert.equal(save.disabled, false);
+  assert.deepEqual(patches[0].env, { OPTION: 'plain-fixture' });
+  assert.deepEqual(patches[0].secretKeys, []);
+  assert.deepEqual(patches[0].args, ['-y', 'fixture-new']);
+  form.elements.var0.value = 'fictional replacement';
+  await submit();
+  await editing;
+  assert.equal(dialog.open, false);
+  assert.deepEqual(patches[1].env, { CUSTOM: 'fictional replacement', OPTION: 'plain-fixture' });
+  assert.deepEqual(patches[1].secretKeys, ['CUSTOM']);
+  assert.deepEqual(patches[1].args, patches[0].args);
+});
+
+test('四个分工控件保持点选顺序，成员移除后相应阶段恢复默认', async () => {
+  const { roleEditor } = await import('../public/js/task-roles.js');
+  const members = ['甲', '乙', '丙'].map((name, i) => ({ id: 'member-' + i, name }));
+  const box = new Element();
+  box.querySelector = () => ({ focus() {}, querySelector: () => ({ focus() {} }) });
+  const editor = roleEditor(box, members, {}, () => members[0].id);
+  assert.deepEqual(editor.roles, { plan: null, review: null, execute: null, verify: null });
+  assert.equal(box.innerHTML.match(/data-stage=/g).length, 4);
+  const change = (stage, id, type) => {
+    const ev = new Event('change');
+    Object.defineProperty(ev, 'target', { value: { value: id, type, checked: true, closest: () => ({ dataset: { stage } }) } });
+    box.dispatchEvent(ev);
+  };
+  change('plan', 'member-1', 'select-one');
+  change('execute', 'member-2', 'checkbox');
+  change('execute', 'member-0', 'checkbox');
+  change('review', '!none', 'checkbox');
+  change('verify', 'member-2', 'select-one');
+  assert.deepEqual(editor.roles, { plan: 'member-1', review: [], execute: ['member-2', 'member-0'], verify: 'member-2' });
+  members.pop();
+  editor.draw();
+  assert.deepEqual(editor.roles, { plan: 'member-1', review: [], execute: null, verify: null });
+});
+
+test('唯一审阅人改为起草人后回到协调者决定，含引号和反斜杠的成员仍能聚焦', async t => {
+  const { roleEditor } = await import('../public/js/task-roles.js');
+  const originalFocus = document.activeElement;
+  t.after(() => { document.activeElement = originalFocus; });
+  const id = 'b"\\id', box = new Element(), group = new Element(), checkbox = new Element();
+  const members = [{ id: 'a', name: '甲' }, { id, name: '乙' }];
+  let coordinator = 'a';
+  box.querySelector = () => group;
+  group.querySelector = selector => selector === `input[value="${CSS.escape(id)}"]` ? checkbox : null;
+  const editor = roleEditor(box, members, {}, () => coordinator);
+  const change = (stage, value, type) => {
+    const event = new Event('change');
+    Object.defineProperty(event, 'target', { value: { value, type, checked: true, closest: () => ({ dataset: { stage } }) } });
+    box.dispatchEvent(event);
+  };
+  change('review', id, 'checkbox');
+  assert.deepEqual(editor.roles.review, [id]);
+  assert.equal(document.activeElement, checkbox);
+  change('plan', id, 'select-one');
+  assert.equal(editor.roles.review, null);
+  change('plan', '', 'select-one');
+  change('review', id, 'checkbox');
+  coordinator = id;
+  editor.draw();
+  assert.equal(editor.roles.review, null);
+});
+
+test('重绘澄清卡后用转义的选项值找回输入焦点和光标', t => {
+  const previous = state.space, focused = document.activeElement;
+  t.after(() => { state.space = previous; document.activeElement = focused; rightbar.setPanelBadge('plan', null); });
+  const id = 'Q"\\1', run = { id: 'focus', status: 'clarifying', objective: '写目录', tasks: [], planning: { messages: [] },
+    clarify: { questions: [{ id, text: '哪个馆区？' }] } };
+  state.space = { ...space(), kind: 'task', run };
+  const intro = element('#taskIntro'), old = new Element(), next = new Element();
+  old.dataset.keep = 'cq-focus-' + id;
+  old.selectionStart = 1;
+  old.selectionEnd = 3;
+  old.focus();
+  const select = t.mock.fn();
+  next.setSelectionRange = select;
+  t.mock.method(intro, 'querySelector', sel => sel === `[data-keep="${CSS.escape(old.dataset.keep)}"]` ? next : null);
+  t.mock.method(document, 'querySelector', sel => sel === '#taskIntro .cq-timer' ? null : element(sel));
+  tasks.renderTaskSpace();
+  assert.equal(document.activeElement, next);
+  assert.deepEqual(select.mock.calls[0].arguments, [1, 3]);
+});
+
+test('round history, plan selection and idle or archived controls use the selected round', async (t) => {
+  const { renderComposer } = await import('../public/js/chat.js');
+  const { renderSpaceList } = await import('../public/js/sidebar.js');
+  const { list } = await import('../public/js/slots.js');
+  const previous = { space: state.space, spaces: state.spaces };
+  t.after(() => Object.assign(state, previous));
+  const task = { id: 'T1', title: '上轮子任务', status: 'approved', deps: [], attempts: [], changes: [{ path: 'a.txt' }] };
+  const first = { id: 'round-a', objective: '样例目录\n补充目标', status: 'done', closed: true, settle: 'kept',
+    createdAt: 100, planning: { messages: [] }, tasks: [task, { ...task, id: 'T2' }] };
+  const current = { ...first, id: 'round-b', objective: '索引', status: 'executing', closed: false, settle: undefined,
+    tasks: [{ ...task, title: '本轮子任务', status: 'failed' }] };
+  const sp = state.space = { ...space(), kind: 'task', run: current, runs: [first, current] };
+  const oldMessage = { id: 'sample-message', kind: 'user', text: '旧版样例', ts: 100 };
+  const history = tasks.roundHistoryHtml(sp, [oldMessage], new Set());
+  assert.match(history, /data-history-round="round-a"\s*>/);
+  assert.match(history, /第 1 轮 · 样例目录<\/span><small>未合并 · 1 个文件/);
+  assert.match(history, /旧版样例[\s\S]*第 2 轮 · 索引/);
+  assert.match(tasks.roundHistoryHtml(sp, [], new Set([first.id])), /data-history-round="round-a" open/);
+
+  const panel = list('panels', { space: sp }).find(p => p.id === 'plan');
+  const body = { insertAdjacentHTML(_, html) { this.innerHTML = html + this.innerHTML; } };
+  state.files.views.plan = null;
+  panel.render(body);
+  assert.match(body.innerHTML, /value="round-b" selected/);
+  assert.match(body.innerHTML, /本轮子任务/);
+  assert.doesNotMatch(body.innerHTML, /上轮子任务/);
+  const change = new Event('change');
+  Object.defineProperty(change, 'target', { value: { matches: () => true, value: first.id } });
+  element('#filesBody').dispatchEvent(change);
+  panel.render(body);
+  assert.match(body.innerHTML, /上轮子任务/);
+  assert.doesNotMatch(body.innerHTML, /本轮子任务|data-tact="(?:retry-task|finish)"/);
+
+  current.closed = true;
+  const proposal = { id: 'sample-proposal', roundId: current.id, decision: { type: 'propose', objective: '整理索引' } };
+  assert.doesNotMatch(tasks.decisionHtml({ ...proposal, roundId: first.id }), /data-tact=/);
+  assert.match(tasks.decisionHtml(proposal), /start-proposal[\s\S]*edit-proposal/);
+  renderComposer();
+  assert.equal(element('.composer-box').hidden, false);
+  assert.match(element('#input').placeholder, /下一轮.*协调者/);
+  sp.archived = true;
+  renderComposer();
+  assert.equal(element('.composer-box').hidden, true);
+  assert.doesNotMatch(tasks.decisionHtml(proposal), /data-tact=/);
+  state.spaces = [sp];
+  renderSpaceList();
+  assert.match(element('#spaceList').innerHTML, /data-archives aria-expanded="false"[\s\S]*hidden[\s\S]*data-restore=/);
+});
+
 test('startup routes on the spaces response and the pending probe updates the open space and popover', async (t) => {
   const engines = Promise.withResolvers();
   const spaces = Promise.withResolvers();
@@ -389,6 +752,123 @@ function modalFixture(t) {
   t.after(() => elements.delete('#modal'));
   return shown;
 }
+
+function clickTaskAction(dataset) {
+  const button = { dataset, isConnected: true, closest: selector => selector === '[data-tact]' ? button : null };
+  const event = new Event('click');
+  Object.defineProperty(event, 'target', { value: button });
+  button.click = () => element('#messages').dispatchEvent(event);
+  button.click();
+  return button;
+}
+
+test('定义文件暂停卡可看差异，敏感文件只列名称，确认携带当前卡片和轮次', async t => {
+  const previous = state.space, shown = modalFixture(t);
+  t.after(() => { rightbar.setPanelBadge('plan', null); state.space = previous; });
+  const stop = { type: 'check-defs', taskId: 'T1', at: 123, message: 'T1 的检查命令定义文件有改动，等你确认',
+    files: ['package.json', '.npmrc'], diffFiles: ['package.json'] };
+  const run = { id: 'definition-run', objective: '样例', status: 'executing', autonomy: 'auto', mode: 'direct', paused: true,
+    planning: { messages: [] }, tasks: [], stops: [stop] };
+  state.space = { ...space(), kind: 'task', run, runs: [run] };
+  t.mock.method(document, 'querySelector', s => s === '#taskIntro .cq-timer' ? null : element(s));
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    requests.push([url.split('/').at(-1), JSON.parse(opts.body)]);
+    return Response.json(url.endsWith('/check-def-diff') ? { path: 'package.json', before: 'before', after: '<after>' } : {});
+  });
+  tasks.renderTaskSpace();
+  const html = element('#taskIntro').innerHTML;
+  assert.match(html, /定义文件有改动[\s\S]*data-tact="check-def-diff"[^>]*data-file="package.json"[\s\S]*<li>.npmrc<\/li>/);
+  assert.match(html, /data-reason="check-defs" data-at="123">确认并继续/);
+  clickTaskAction({ tact: 'check-def-diff', task: 'T1', file: 'package.json' });
+  await settle();
+  assert.match(shown[0].innerHTML, /package\.json[\s\S]*&lt;after&gt;/);
+  shown[0].querySelector('[data-close]').onclick();
+  clickTaskAction({ tact: 'resume', task: 'T1', reason: 'check-defs', at: '123' });
+  await settle();
+  assert.deepEqual(requests, [
+    ['check-def-diff', { roundId: run.id, taskId: 'T1', file: 'package.json' }],
+    ['resume', { roundId: run.id, taskId: 'T1', type: 'check-defs', at: 123 }],
+  ]);
+});
+
+test('失败卡片点重新规划，有文字时连同附件发送意见，留空时直接重试', async t => {
+  const { attachmentDraft } = await import('../public/js/attachments.js');
+  const previous = state.space, input = element('#input'), value = input.value, focus = document.activeElement;
+  const run = { id: 'review-retry', status: 'failed', tasks: [] };
+  state.space = { ...space(), kind: 'task', run };
+  const draft = attachmentDraft(state.space.id);
+  draft.items.push({ id: 'sample-index', name: '索引.txt', kind: 'file' });
+  t.after(() => { draft.items = []; state.space = previous; input.value = value; document.activeElement = focus; });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    requests.push([url, JSON.parse(opts.body)]);
+    return Response.json({});
+  });
+  input.value = '按馆区分组';
+  clickTaskAction({ tact: 'replan' });
+  await settle();
+  assert.equal(input.value, '');
+  clickTaskAction({ tact: 'replan' });
+  await settle();
+  assert.deepEqual(requests, [
+    [`/api/spaces/${spaceId}/messages`, { text: '按馆区分组', attachments: ['sample-index'] }],
+    [`/api/spaces/${spaceId}/run/replan`, { roundId: run.id }],
+  ]);
+});
+
+test('确认计划和查看定义文件改动在请求期间禁用，失败和成功后恢复，连点只打开一个对比框', async t => {
+  const previous = state.space, shown = modalFixture(t);
+  t.after(() => { state.space = previous; });
+  const stop = { type: 'check-defs', taskId: 'T1', files: ['package.json'] };
+  state.space = { ...space(), kind: 'task', run: { id: 'confirm-round', stops: [stop] } };
+  t.mock.method(element('#taskIntro'), 'querySelector', sel => sel === '[data-acceptance]' ? { value: '有日期' } : null);
+  const pending = [];
+  t.mock.method(globalThis, 'setTimeout', () => 1);
+  t.mock.method(globalThis, 'fetch', () => {
+    const request = Promise.withResolvers();
+    pending.push(request);
+    return request.promise;
+  });
+  for (const tact of ['confirm-plan', 'check-def-diff']) {
+    const count = pending.length;
+    const button = clickTaskAction({ tact, task: 'T1', file: 'package.json' });
+    assert.equal(button.disabled, true);
+    button.click();
+    assert.equal(pending.length, count + 1);
+    pending.at(-1).resolve(Response.json({ error: '请求失败' }, { status: 400 }));
+    await settle();
+    assert.equal(button.disabled, false);
+    button.click();
+    button.click();
+    assert.equal(pending.length, count + 2);
+    pending.at(-1).resolve(Response.json({ before: 'old', after: 'new' }));
+    await settle();
+    assert.equal(button.disabled, false);
+  }
+  assert.equal(shown.length, 1);
+});
+
+test('合并弹窗收到分支预检错误后关闭并提示', async t => {
+  const previous = state.space, shown = modalFixture(t);
+  t.after(() => { state.space = previous; });
+  const run = { id: 'merge-target', mode: 'git', status: 'done', git: { baseBranch: 'main', intBranch: 'agenda-fixture' },
+    tasks: [{ status: 'approved' }] };
+  const message = '当前是 other 分支，这一轮的目标是 main。切回 main 后再合并，或者手动合并分支 agenda-fixture。';
+  state.space = { ...space(), kind: 'task', run };
+  const requests = [], messages = [];
+  t.mock.method(element('#toasts'), 'appendChild', el => messages.push(el.textContent));
+  t.mock.method(globalThis, 'setTimeout', () => 1);
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    requests.push([url.split('/').at(-1), JSON.parse(opts.body)]);
+    return Response.json({ error: message }, { status: 400 });
+  });
+  clickTaskAction({ tact: 'merge' });
+  await settle();
+  assert.equal(shown[0].open, false);
+  assert.deepEqual(messages, [message]);
+  assert.deepEqual(requests, [['draft-commit', { roundId: run.id }]]);
+});
 
 test('space forms share the initial probe and a dismissed loading dialog stays closed', async (t) => {
   const shown = modalFixture(t);
@@ -546,4 +1026,109 @@ test('scheduling a task from chat displays and submits the task template permiss
     assert.equal(saved.action.type, 'task');
     assert.equal(saved.action.template.access, taskAccess);
   }
+});
+
+test('待议面板的未读点、来源、批量选择、卡片跳转和只读操作', async t => {
+  const { list } = await import('../public/js/slots.js');
+  const { refreshBacklog } = await import('../public/js/backlog.js');
+  const run = { id: 'round-catalog', status: 'executing', tasks: [] };
+  const sp = { ...space(), kind: 'task', run, runs: [run], archived: false, backlog: [
+    { id: 'map', text: '画馆区地图', source: 'user', status: 'open' },
+    { id: 'label', text: '订正书签', source: 'member', status: 'open', ref: { taskId: 'T2', memberName: 'Codex' } },
+    { id: 'index', text: '编索引', source: 'user', status: 'next' },
+  ] };
+  assert.ok(!list('panels', { space: space() }).some(p => p.id === 'backlog'));
+  const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage'), storage = new Map();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v),
+  } });
+  const savedCss = globalThis.CSS;
+  globalThis.CSS ??= { escape: String };
+  t.after(() => {
+    state.space = null;
+    rightbar.setRightbarSpace(null);
+    if (savedStorage) Object.defineProperty(globalThis, 'localStorage', savedStorage); else delete globalThis.localStorage;
+    if (!savedCss) delete globalThis.CSS;
+  });
+  const body = element('#filesBody'), root = new Element(), rows = new Element(), batch = new Element();
+  const details = new Element(), summary = new Element(), processed = new Element(), card = new Element();
+  details.querySelector = sel => sel === 'summary' ? summary : processed;
+  card.closest = sel => sel === 'details' ? details : null;
+  card.scrollIntoView = () => {};
+  batch.dataset.idea = 'batch';
+  batch.closest = sel => sel === '[data-idea]' ? batch : sel === '[data-backlog]' ? root : null;
+  root.querySelector = sel => ({ '[data-idea-list]': rows, '[data-handled]': details,
+    '[data-idea="batch"]': batch, '[data-idea-id="index"]': card })[sel] || null;
+  const checked = [];
+  root.querySelectorAll = sel => sel === '[data-idea-check]:checked' ? checked : [];
+  t.mock.method(body, 'querySelector', sel => {
+    const key = body.innerHTML?.match(/data-backlog="([^"]+)"/)?.[1];
+    if (sel !== '[data-backlog]' || !key) return null;
+    Object.assign(root.dataset, { backlog: key, round: run.id });
+    return root;
+  });
+  const dispatch = (node, type, target) => {
+    const event = new Event(type);
+    Object.defineProperty(event, 'target', { value: target });
+    node.dispatchEvent(event);
+  };
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    writes.push([url, JSON.parse(opts.body)]);
+    return Response.json({});
+  });
+  rightbar.toggleRightbar(false);
+  state.space = sp;
+  rightbar.setRightbarSpace(sp);
+  refreshBacklog(sp);
+  assert.equal(rightbar.rightbarAlert(), true);
+  rightbar.showPanel('backlog');
+  assert.equal(rightbar.rightbarAlert(), false);
+  assert.match(rows.innerHTML, /你说的[\s\S]*成员发现 · T2 · Codex/);
+  assert.doesNotMatch(rows.innerHTML, /编索引/);
+  assert.match(processed.innerHTML, /编索引/);
+  assert.ok(!details.open);
+  checked.push({ value: 'map' }, { value: 'label' });
+  dispatch(body, 'change', { matches: sel => sel === '[data-idea-check]', closest: sel => sel === '[data-backlog]' ? root : null });
+  assert.equal(batch.textContent, '下一轮做（2）');
+  dispatch(body, 'click', batch);
+  await settle();
+  assert.deepEqual(writes, [[`/api/spaces/${sp.id}/run/idea-next`, { roundId: run.id, ids: ['map', 'label'] }]]);
+  rightbar.toggleRightbar(false);
+  refreshBacklog(sp);
+  assert.equal(rightbar.rightbarAlert(), false);
+  const message = { id: 'card', roundId: run.id, replyTo: 'user', decision: { type: 'idea', ideaId: 'index' } };
+  assert.match(tasks.decisionHtml(message), /data-open-idea="index"[\s\S]*记进待议[\s\S]*decision-redo/);
+  dispatch(element('#messages'), 'click', { closest: sel => sel === '[data-open-idea]' ? { dataset: { openIdea: 'index' } } : null });
+  assert.equal(rightbar.currentPanel(), 'backlog');
+  assert.equal(details.open, true);
+  assert.equal(document.activeElement, card);
+  const { openSpace, closeStream, messageHtml } = await import('../public/js/chat.js');
+  globalThis.EventSource = class { close() {} };
+  t.after(() => { closeStream(); delete globalThis.EventSource; delete document.getElementById; });
+  openSpace(sp.id);
+  sp.messages.push({ ...message, kind: 'ai', name: 'Member', ts: 1 }, { id: 'ordinary', kind: 'user' });
+  const rendered = new Element(), updated = [];
+  rendered.contains = () => false;
+  rendered.outerHTML = messageHtml(sp.messages[0]);
+  document.getElementById = id => { updated.push(id); return rendered; };
+  const drop = { dataset: { idea: 'drop' }, closest: sel => ({
+    '[data-idea]': drop, '[data-backlog]': root, '[data-idea-id]': { dataset: { ideaId: 'index' } },
+  })[sel] };
+  dispatch(body, 'click', drop);
+  await settle();
+  assert.deepEqual(writes.at(-1), [`/api/spaces/${sp.id}/run/idea-drop`, { roundId: run.id, id: 'index' }]);
+  state.es.onmessage({ data: JSON.stringify({ type: 'backlog', items: sp.backlog.map(i => i.id === 'index' ? { ...i, status: 'dropped' } : i) }) });
+  assert.deepEqual(updated, ['m-card']);
+  assert.match(rendered.outerHTML, /已记为不做/);
+  assert.doesNotMatch(rendered.outerHTML, /decision-redo/);
+  assert.match(processed.innerHTML, /编索引[\s\S]*不做/);
+  run.closed = true;
+  refreshBacklog(sp, true);
+  assert.match(rows.innerHTML, /data-idea="now" disabled/);
+  sp.archived = true;
+  refreshBacklog(sp, true);
+  assert.doesNotMatch(rows.innerHTML, /data-idea-check|data-idea="(?:next|now|drop)"/);
+  assert.doesNotMatch(body.innerHTML, /class="idea-add"/);
+  assert.doesNotMatch(tasks.decisionHtml(message), /decision-redo/);
 });

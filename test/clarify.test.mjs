@@ -45,15 +45,15 @@ function setup(t, { input, plan } = {}) {
       return { text: plan ? plan(opts) : block({ tasks, assumptions }) };
     }
     if (isTriage(opts)) return { text: block({ type: 'answer', reply: '收到了。' }) };
-    if (opts.system.includes('请你审阅计划')) return { text: '请写明验收要求。' };
+    if (opts.system.includes('请你审阅计划')) return { text: opts.prompt.includes('定稿假设') ? '[同意]' : '请写明验收要求。' };
     return { text: '写好了。\n结果：完成' };
   };
   return { space, calls, time };
 }
 
-async function start(t, { objective = '目标含糊', planConfirm = 'manual', discuss = false, plan } = {}) {
+async function start(t, { objective = '目标含糊', autonomy = 'step', discuss = false, plan } = {}) {
   const fixture = setup(t, { plan });
-  await beginTask(fixture.space, { objective, planConfirm, discuss });
+  await beginTask(fixture.space, { objective, autonomy, discuss });
   await until(() => fixture.space.run.data.status, (s) => s !== 'planning');
   return fixture;
 }
@@ -76,9 +76,9 @@ test('解析澄清问题：倒序找代码块，补齐 id，只取三个，计�
 test('解析计划：清理和限制假设，兼容旧数组格式', () => {
   const items = [null, '  ', ' 甲 ', '乙'.repeat(350), ...Array(10).fill('丙')];
   assert.deepEqual(parsePlan(block({ tasks, assumptions: items })), {
-    tasks, assumptions: ['甲', '乙'.repeat(300), ...Array(8).fill('丙')],
+    tasks, assumptions: ['甲', '乙'.repeat(300), ...Array(8).fill('丙')], acceptance: [], checks: [],
   });
-  assert.deepEqual(parsePlan(block(tasks)), { tasks, assumptions: [] });
+  assert.deepEqual(parsePlan(block(tasks)), { tasks, assumptions: [], acceptance: [], checks: [] });
   assert.deepEqual(extractPlan(block(tasks)), tasks);
   assert.equal(parsePlan(block({ questions })), null);
 });
@@ -143,7 +143,7 @@ test('选择全部默认，重新规划保留协调者假设且不重复默认�
 });
 
 test('自动开始的任务在十分钟后按默认规划并执行', async (t) => {
-  const { space, time } = await start(t, { planConfirm: 'auto' });
+  const { space, time } = await start(t, { autonomy: 'auto' });
   const c = space.run.data.clarify;
   assert.equal(CLARIFY_WAIT, 600_000);
   assert.equal(c.deadline, c.askedAt + CLARIFY_WAIT);
@@ -151,7 +151,7 @@ test('自动开始的任务在十分钟后按默认规划并执行', async (t) =
   assert.equal(time.timers[0].ms, CLARIFY_WAIT);
   time.now = c.deadline;
   time.timers[0].fn();
-  await waitStatus(space, 'executing');
+  await waitStatus(space, 'done');
   assert.equal(c.timedOut, true);
   assert.equal(c.resolvedAt, time.now);
   assert.deepEqual(c.defaulted, ['Q1', 'Q2']);
@@ -179,7 +179,7 @@ test('新建任务默认允许问，从聊天转来或显式关闭则直接规�
 });
 
 test('软件重开按剩余时间排计时器，过期的下一次回调就开始', async (t) => {
-  const { space, time } = await start(t, { planConfirm: 'auto' });
+  const { space, time } = await start(t, { autonomy: 'auto' });
   const data = space.run.data;
   for (const [elapsed, remaining] of [[240_000, 360_000], [660_000, 0]]) {
     space.run.stopForRemoval();
@@ -190,7 +190,7 @@ test('软件重开按剩余时间排计时器，过期的下一次回调就开�
     assert.equal(time.timers.at(-1).ms, remaining);
   }
   time.timers.at(-1).fn();
-  await waitStatus(space, 'executing');
+  await waitStatus(space, 'done');
   assert.ok(data.clarify.timedOut);
 });
 
@@ -198,16 +198,16 @@ test('切换确认方式按最初提问时间计时，手动确认和结束会�
   const { space, time } = await start(t);
   const run = space.run;
   time.now += 60_000;
-  run.updateSettings({ planConfirm: 'auto' });
+  run.updateSettings({ autonomy: 'auto' });
   const timer = time.timers[0];
   assert.equal(timer.ms, CLARIFY_WAIT - 60_000);
-  run.updateSettings({ planConfirm: 'manual' });
+  run.updateSettings({ autonomy: 'key' });
   assert.ok(timer.cleared);
   assert.equal(run.data.clarify.deadline, undefined);
   timer.fn();
   assert.equal(run.data.status, 'clarifying');
   time.now += CLARIFY_WAIT;
-  run.updateSettings({ planConfirm: 'auto' });
+  run.updateSettings({ autonomy: 'auto' });
   assert.equal(time.timers.at(-1).ms, 0);
   await space.runAction('finish');
   assert.ok(time.timers.at(-1).cleared);
@@ -240,7 +240,7 @@ test('先商量时审阅和定稿都看到澄清，定稿可以替换草案假�
   await waitStatus(space, 'plan_review');
   assert.equal(space.run.data.clarify.answers.Q1.length, 2000);
   assert.deepEqual(space.run.data.assumptions, ['配色：按默认处理（蓝色）', '定稿假设']);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.ok(calls.slice(1).every((o) => !o.system.includes(heading) && o.prompt.includes('# 规划前的澄清')));
 });
 

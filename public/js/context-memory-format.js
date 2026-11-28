@@ -57,9 +57,9 @@ export function formatCountCompact(n, lang = getLanguage()) {
   return compactFormats.get(lang).format(count(n));
 }
 
-export function handoffButtonState(memberCtx, { speaking = false, spaceClosed = false } = {}, tr = t) {
+export function handoffButtonState(memberCtx, { speaking = false, archived = false } = {}, tr = t) {
   let reason = '';
-  if (spaceClosed) reason = tr('这个任务已经结束，无法重开会话');
+  if (archived) reason = tr('空间已归档');
   else if (speaking || memberCtx?.running) reason = tr('正在发言，说完后才能重开会话');
   else if (!memberCtx || memberCtx.canHandoff === false) reason = tr('当前成员不保持长会话，每轮已自动重新组装上下文');
   return { disabled: !!reason, reason };

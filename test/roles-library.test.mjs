@@ -168,7 +168,7 @@ test('normalization bounds tool IDs and persona, and mounting changes invalidate
   }
 });
 
-test('language sync defers until idle, applies the last request and preserves edited or finished members', t => {
+test('language sync defers until idle, applies the last request and preserves edited or archived members', t => {
   const root = tempDir(t), lib = createRoleLibrary(root), sp = makeSpace(root);
   const [a,b] = sp.data.members;
   Object.assign(a,{roleId:'qa',persona:'initial'}); Object.assign(b,{roleId:'qa',roleCustomized:true,persona:'Mine'});
@@ -184,7 +184,9 @@ test('language sync defers until idle, applies the last request and preserves ed
   sp.run.active = false; sp.emitEvent({type:'run'});
   assert.equal(a.persona,lib.getRoleInstructions('qa','zh'));
   sp.run.data.closed = true;
-  assert.equal(sp.syncRoleLanguage(lib,'en').updated,0);
+  assert.equal(sp.syncRoleLanguage(lib,'en').updated,1);
+  sp.data.archived = true;
+  assert.equal(sp.syncRoleLanguage(lib,'zh').updated,0);
 });
 
 test('library HTTP CRUD, export, import and settings language change through normal entry points', async t => {

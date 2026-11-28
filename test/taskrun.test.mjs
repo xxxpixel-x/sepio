@@ -3,7 +3,20 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as G from '../src/git.mjs';
+import { taskFileDiff } from '../src/taskrun.mjs';
 import { tempDir, makeSpace, until, settleSpace, beginTask, isMemoryCall, MEMORY_IDLE } from './helpers.mjs';
+
+test('task file diffs redact secrets before reading Git or direct history, including older rounds', async () => {
+  const host = { ws: { change() { assert.fail('redacted diff read history'); } } };
+  const task = { changes: [{ path: 'config/client_secret_demo.json', ids: ['first', 'last'] }, { path: 'old-name', sensitive: true }],
+    get git() { assert.fail('redacted diff accessed the worktree'); } };
+  for (const mode of ['git', 'direct']) {
+    for (const { path } of task.changes) {
+      assert.deepEqual(await taskFileDiff(host, { mode }, task, path), { path, sensitive: true, before: null, after: null });
+    }
+    await assert.rejects(taskFileDiff(host, { mode }, task, '.env'), /这个子任务没有改这个文件/);
+  }
+});
 
 test('all task stages receive shared imports and subsequent approved updates', async (t) => {
   const space = makeSpace(tempDir(t), { access: 'run' });
@@ -20,12 +33,12 @@ test('all task stages receive shared imports and subsequent approved updates', a
     if (isMemoryCall(opts)) return MEMORY_IDLE;
     calls.push(opts);
     if (opts.system.includes('这次任务协作的协调者')) return { text: JSON.stringify({ tasks: [{ id: 'T1', title: '整理', assignee: 'Alice', deps: [], spec: '整理要求' }] }) };
-    if (opts.system.includes('请你审阅计划')) return { text: '补充验证步骤' };
+    if (opts.system.includes('请你审阅计划')) return { text: opts.prompt.includes('补充验证步骤') ? '[同意]' : '补充验证步骤' };
     return { text: '已整理。\n结果：完成' };
   };
   await beginTask(space, { objective: '根据导入的讨论整理方案', discuss: true });
   await until(() => space.run.data.status, (s) => s === 'plan_review');
-  assert.equal(calls.length, 3, 'Planner, reviewer and revised planner must all run');
+  assert.equal(calls.length, 4, 'The reviewer must also see the revised plan');
   for (const { prompt } of calls) {
     for (const text of ['导入的原文要求', '读取 README.md', '已确认的接口约束', '较早讨论的摘要', '交接.md']) assert.ok(prompt.includes(text), text);
     assert.ok(!prompt.includes('尚未采用的版本'));
@@ -40,10 +53,10 @@ test('all task stages receive shared imports and subsequent approved updates', a
   await until(() => space.run.taskDetail('T1').status, (s) => s === 'review');
   await space.runAction('approve-task', { taskId: 'T1' });
   await until(() => space.run.data.status, (s) => s === 'done');
-  assert.equal(calls.length, 5, 'Worker and summary must also run');
-  assert.deepEqual(calls.map((call) => call.access), ['read', 'read', 'read', 'run', 'read']);
+  assert.equal(calls.length, 6, 'Worker and summary must also run');
+  assert.deepEqual(calls.map((call) => call.access), ['read', 'read', 'read', 'read', 'run', 'read']);
   assert.ok(calls.every((call) => call.onApproval === undefined));
-  for (const { prompt } of calls.slice(3)) {
+  for (const { prompt } of calls.slice(4)) {
     assert.ok(prompt.includes('补导的新增要求'));
     assert.ok(prompt.includes('更新后已确认的接口约束'));
     assert.ok(!prompt.includes('尚未采用的版本'));
@@ -116,7 +129,8 @@ for (const [mode, editMessage] of [['direct'], ['git'], ['git', true]]) {
     clearTimeout(run.timer);
     assert.equal(space.run.data.closed, true);
     assert.equal(space.toJSON().run.closed, true);
-    assert.throws(() => space.userMessage('还要再改'), /已经结束/);
+    const question = space.userMessage('上一轮完成了什么？');
+    await until(() => space.data.messages.find(m => m.replyTo === question.id && m.decision?.type === 'answer'), Boolean);
     await assert.rejects(space.runAction('resume'), /已经结束/);
   });
 }

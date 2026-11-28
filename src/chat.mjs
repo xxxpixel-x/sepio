@@ -199,7 +199,7 @@ export class Chat {
     const system = systemPrompt(space, member, { api, access, approvals: asks, solo: this.solo }) + (resume && state.importId
       ? `\n${resumeNote(space.messages.find((m) => m.id === state.importId) || { sourceLabel: member.engineLabel }, h.workspacePath)}\n` : '');
     return buildTurnContext(space, member, {
-      system, reason: this.solo ? 'solo' : reason, api, canReadMemoryDir: h.registry.supportsReadOnlyDirs?.(member.engine) ?? false,
+      system, reason: this.solo ? 'solo' : reason, api, canReadMemoryDir: !!h.memoryDir && !!h.registry.supportsReadOnlyDirs?.(member.engine),
       files: api ? h.ws.snapshot() : null,
       since: resume ? state.seen : null, recent: !resume && long && !state.importId ? recentStart(space.messages, RECENT_ROUNDS) : null,
       importBlocks: importBlocks(space.messages, { from: resume ? state.seen : 0, excludeId: resume ? state.importId : null, briefs: resume ? state.briefs || {} : null }),
@@ -217,7 +217,7 @@ export class Chat {
     // 长会话：引擎本来就续接（meta.resume），或者单人聊天里会话能放在 Agenda 自己的地方（meta.privateSessions）
     const longSession = this.longSession(member);
     const canResume = longSession || !!imported;
-    const outside = h.ws.begin();
+    const outside = h.ws.begin?.() || [];
     if (outside.length) h.emit({ type: 'files_changed', changes: outside });
     const turnAccess = this.turnAccess(member, api);
     const { access, asks } = turnAccess;
@@ -302,7 +302,7 @@ export class Chat {
     } finally {
       this.expireApprovals(msg);
       // 就算出错或被打断，它已经改了的文件也要记下来
-      const changes = h.ws.commit(member.name, msg.id);
+      const changes = h.ws.commit?.(member.name, msg.id) || [];
       if (changes.length) {
         msg.changes = changes;
         h.emit({ type: 'files_changed', changes });

@@ -198,15 +198,16 @@ export function importHtml(m, prefix = 'm') {
   const fresh = !m.parentId && m.status === 'ready' && importNew[m.id];
   const topic = m.mode === 'topic';
   const pend = m.briefPending;
+  const writable = !state.space?.archived;
   const foot = [
     m.status === 'writing' ? `<span class="busy-line">${mascot('thinking', 18)}<span>${tr('正在整理')}</span></span>` : '',
     pend ? `<span class="imp-pend">${briefChange(pend)}</span>
       <button type="button" class="btn sm" data-imp="diff" data-id="${m.id}">${tr('看对比')}</button>
-      <button type="button" class="btn sm primary" data-imp="accept" data-id="${m.id}">${tr('采用')}</button>
-      <button type="button" class="btn sm" data-imp="revert" data-id="${m.id}">${tr('撤销')}</button>` : '',
+      ${writable ? `<button type="button" class="btn sm primary" data-imp="accept" data-id="${m.id}">${tr('采用')}</button>
+      <button type="button" class="btn sm" data-imp="revert" data-id="${m.id}">${tr('撤销')}</button>` : ''}` : '',
     topic && m.brief && m.briefText == null && m.status === 'ready' ? `<span class="hint">${tr('简报文件已删除')}</span>` : '',
-    fresh && !pend ? `<button type="button" class="btn sm" data-imp="refresh" data-id="${m.id}">${tr('补导 {0} 条新内容', [importNew[m.id]])}</button>` : '',
-    m.error ? `<span class="err">${esc(m.error)}</span><button type="button" class="btn sm" data-imp="retry" data-id="${m.id}" data-mode="${m.mode}">${tr('重试')}</button>` : '',
+    writable && fresh && !pend ? `<button type="button" class="btn sm" data-imp="refresh" data-id="${m.id}">${tr('补导 {0} 条新内容', [importNew[m.id]])}</button>` : '',
+    m.error ? `<span class="err">${esc(m.error)}</span>${writable ? `<button type="button" class="btn sm" data-imp="retry" data-id="${m.id}" data-mode="${m.mode}">${tr('重试')}</button>` : ''}` : '',
   ].join('');
   const head = topic
     ? `<span class="imp-src">${tr('主题')}</span><b>${esc(m.topic)}</b><span class="m">${tr('{0} · {1} 条 · {2}', [esc(m.sourceLabel), m.total, clock(m.ts)])}</span>`
@@ -260,6 +261,7 @@ function importBodyHtml(m) {
 /** 打开空间后，看看导入的原对话有没有新内容。 */
 export function checkImports() {
   const sp = state.space;
+  if (sp.archived) return;
   for (const m of sp.messages) {
     if (m.kind !== 'import' || m.parentId || m.status !== 'ready') continue;
     api(`/api/spaces/${sp.id}/imports/${m.id}/check`).then((r) => {
@@ -290,7 +292,7 @@ export function renderBriefDiff(body, v) {
   body.innerHTML = `<div class="diff-view">
     <div class="editor-head"><button class="icon-btn" type="button" data-act="back" title="${tr('返回')}">${ICON.back}</button>
       <span class="ep">${briefChange(p)} · ${esc(m.brief)}</span>
-      <button class="btn sm primary" type="button" data-brief-act="accept">${tr('采用')}</button><button class="btn sm" type="button" data-brief-act="revert">${tr('撤销')}</button></div>
+      ${state.space.archived ? '' : `<button class="btn sm primary" type="button" data-brief-act="accept">${tr('采用')}</button><button class="btn sm" type="button" data-brief-act="revert">${tr('撤销')}</button>`}</div>
     <div class="diff">${diffHtml(m.briefText, p.after ?? '')}</div></div>`;
 }
 

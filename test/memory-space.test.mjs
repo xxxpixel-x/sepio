@@ -211,9 +211,10 @@ test('子任务通过后由程序记下任务结果', async (t) => {
   await until(() => run.status, (s) => s === 'plan_review');
   await space.runAction('approve-plan');
   await until(() => run.status, (s) => s === 'done');
-  await until(() => space.memory.entries().filter((e) => e.type === 'result').length, (n) => n === 3, { message: '三个子任务的结果都要记下' });
+  const taskResults = () => space.memory.entries().filter(e => e.type === 'result' && e.task !== run.id);
+  await until(() => taskResults().length, (n) => n === 3, { message: '三个子任务的结果都要记下' });
   await idle(space);
-  const results = space.memory.entries().filter((e) => e.type === 'result');
+  const results = taskResults();
   assert.deepEqual(results.map((e) => e.task).sort(), ['T1', 'T2', 'T3']);
   for (const e of results) assert.deepEqual(e.source.tasks, [`${e.task}/1`]);
 });

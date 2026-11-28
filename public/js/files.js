@@ -3,7 +3,7 @@ import { briefAction, renderBriefDiff } from './imports.js';
 import { chatNoteBar, renderNoteDiff, sendChatNotes, trackNoteView } from './notes.js';
 import { currentPanel, onRightbarChange, renderPanelBody, renderRightbar, rightbarOpen, setPanelBadge, showPanel } from './rightbar.js';
 import { register } from './slots.js';
-import { $, $$, ICON, VIEW_PANEL, api, authorName, emptyHtml, esc, getLanguage, md, sizeText, state, toast, tr } from './util.js';
+import { $, $$, ICON, VIEW_PANEL, api, authorName, changeCountsHtml, emptyHtml, esc, getLanguage, md, sizeText, state, toast, tr } from './util.js';
 
 // ---------------- 共享文件面板 ----------------
 export async function loadFiles() {
@@ -23,8 +23,7 @@ export async function loadHistory() {
   if (currentPanel() === 'changes' && !state.files.view) renderFilesBody();
 }
 
-/** 文件暂时只读（同一个文件夹的任务空间在依次直接改）或任务已结束：不能编辑、撤销。 */
-export const filesLocked = () => !!state.space?.readOnly || (state.space?.kind === 'task' && !!state.space.run?.closed);
+export const filesLocked = () => !!state.space?.readOnly || !!state.space?.archived;
 
 /** 整个右侧栏重画（标签和当前面板）。 */
 export const renderFilesPanel = () => { hideFileMenu(); renderRightbar(); };
@@ -80,7 +79,7 @@ function renderChangesPane(body) {
       const tag = h.undoOf ? tr('撤销') : h.created ? tr('新建') : h.deleted ? tr('删除') : '';
       return `<div class="h-row" data-change="${h.id}" style="--c:${color}">
         <span class="who">${esc(authorName(h.by))}</span><span class="hp">${esc(h.path)}</span>
-        <span>${tag ? `<span class="badge off">${tag}</span> ` : ''}<span class="plus">+${h.added}</span> <span class="minus">−${h.removed}</span></span>
+        <span>${tag ? `<span class="badge off">${tag}</span> ` : ''}${changeCountsHtml(h)}</span>
         <span class="ht">${new Date(h.ts).toLocaleString(getLanguage(), { hour12: false })}</span></div>`;
     }).join('')}</div>` : emptyHtml(tr('还没有改动'));
   }
@@ -196,14 +195,14 @@ function renderChange(body, c) {
   const chat = state.space.kind === 'chat';
   const member = chat && c.by !== '我' && !c.undoOf && state.space.members.find((m) => m.name === c.by);
   const undone = state.files.history.some((h) => h.undoOf === c.id);
-  const canUndo = !undone && c.current === c.after;
+  const changedAgain = !c.sensitive && !undone && c.current !== c.after;
   body.innerHTML = `<div class="diff-view">
     <div class="editor-head"><button class="icon-btn" type="button" data-act="back" title="${tr('返回')}">${ICON.back}</button>
       <span class="ep">${esc(authorName(c.by))} ${c.created ? tr('新建了') : c.deleted ? tr('删除了') : tr('修改了')} ${esc(c.path)}</span>
       <button class="btn sm" type="button" data-act="open-file" data-path="${esc(c.path)}" ${c.deleted ? 'disabled' : ''}>${tr('打开文件')}</button>
-      <button class="btn sm danger" type="button" data-act="undo" ${undone || filesLocked() ? 'disabled' : ''}>${undone ? tr('已撤销') : tr('撤销这次改动')}</button></div>
-    <div class="hint" style="padding:6px 12px">${new Date(c.ts).toLocaleString(getLanguage(), { hour12: false })}${!canUndo && !undone ? tr(' · 这个文件之后又被改过') : ''}</div>
-    <div class="diff"></div>${chat ? chatNoteBar(state.space.id) : ''}</div>`;
+      <button class="btn sm danger" type="button" data-act="undo" ${c.sensitive || undone || filesLocked() ? 'disabled' : ''}>${undone ? tr('已撤销') : tr('撤销这次改动')}</button></div>
+    <div class="hint" style="padding:var(--sp-2) var(--sp-3)">${new Date(c.ts).toLocaleString(getLanguage(), { hour12: false })}${changedAgain ? tr(' · 这个文件之后又被改过') : ''}</div>
+    <div class="diff"></div>${chat && !c.sensitive ? chatNoteBar(state.space.id) : ''}</div>`;
   renderNoteDiff($('.diff', body), c, member?.id, renderFilesBody);
 }
 

@@ -81,7 +81,7 @@ function originals(memory, messages, references, hits, included) {
   }
   for (const seq of [...seqs].slice(0, 5)) {
     if (remaining < 30) break;
-    const text = memory.readMessage(seq) || messages.find((m) => m.seq === seq)?.text;
+    const text = memory.readMessage?.(seq) || messages.find((m) => m.seq === seq)?.text;
     if (!text) continue;
     const raw = tr('消息 {0}', [seq]) + '\n' + text;
     const block = raw.length > remaining ? raw.slice(0, Math.max(0, remaining - 1)) + '…' : raw;

@@ -32,8 +32,13 @@ export async function detect() {
   return { available: true, ready: true, note: tr('演示模式，不调用任何 AI') };
 }
 
-/** 演示的协调者判断：带“改”的消息改计划，带“无关”的建议另开任务，带问号的直接回答，其余记为补充说明。 */
-function mockTriage(prompt, names) {
+const uncertainIdea = text => /拿不准|不确定|要不|也许|顺便加|考虑(?:加|改)|maybe|not sure|perhaps/i.test(text);
+const isIdea = text => /点子|以后|待议|idea|for later/i.test(text) || uncertainIdea(text);
+const isDiscussion = text => /聊聊|聊一聊|讨论|探讨|能不能加|discuss|talk (?:about|through)|could we add/i.test(text);
+const discussion = text => ({ type: 'discuss', title: text.split('\n')[0].slice(0, 60) });
+
+/** 演示判断也遵循用户在判断卡片或清单上指定的处理方式。 */
+function mockTriage(prompt, names, requested) {
   const said = prompt.split(tr('# 用户刚发来的消息')).pop() || '';
   const text = (said.match(/>\n([\s\S]*?)\n<\//) || [, said])[1].trim();
   const tasks = [...prompt.matchAll(/^## ([A-Za-z0-9-]+) (.+?)(?:（负责：| \(assigned to )(.+?)(?:，|, )(.+?)(?:，|, |）|\))/gm)]
@@ -44,15 +49,20 @@ function mockTriage(prompt, names) {
 \`\`\`json
 ${JSON.stringify(j)}
 \`\`\``;
-  if (/无关|unrelated/i.test(text)) return tr('这和这次任务的目标关系不大，写不进同一份总结。建议新开一个任务空间来做。') + block({ type: 'unrelated', why: tr('和总目标无关') });
-  if (/改|change/i.test(text)) {
+  if (requested === 'discuss' || (!requested && isDiscussion(text))) return block(discussion(text));
+  if (requested === 'idea' || (!requested && isIdea(text))) {
+    const uncertain = !requested && uncertainIdea(text);
+    return (uncertain ? tr('要现在就加进这一轮吗？') : '') + block({ type: 'idea', text, uncertain });
+  }
+  if (!requested && /无关|unrelated/i.test(text)) return tr('这和这次任务的目标关系不大，写不进同一份总结。建议新开一个任务空间来做。') + block({ type: 'unrelated', why: tr('和总目标无关') });
+  if (requested === 'change' || (!requested && /改|change/i.test(text))) {
     const n = tasks.length + 1;
     const plan = tasks.filter((t) => !/已取消|Cancelled/.test(t.status)).map((t) => ({ id: t.id, title: t.title, assignee: t.assignee, deps: [], spec: tr('（演示）沿用原来的说明') }));
     plan.push({ id: `T${n}`, title: tr('按新要求调整'), assignee: names[0], deps: [], spec: tr('按用户的新要求调整：{0}。写入文件 调整.md', [text.slice(0, 80)]) });
     const running = open.filter((t) => /进行中|In progress/.test(t.status)).map((t) => ({ task: t.id, keep: true }));
     return tr('这条和现在的计划有冲突，我改了计划：加了一个子任务来处理新要求{0}。', [running.length ? tr('，正在做的先停下，改动留着') : '']) + block({ type: 'change', why: tr('新要求改变了做法'), stop: running, tasks: plan });
   }
-  if (/[?？]/.test(text) || !open.length) return tr('（演示）目前 {0} 个子任务里还有 {1} 个没做完，进展正常。', [tasks.length, open.length]) + block({ type: 'answer' });
+  if (requested === 'answer' || (!requested && /[?？]/.test(text)) || !open.length) return tr('（演示）目前 {0} 个子任务里还有 {1} 个没做完，进展正常。', [tasks.length, open.length]) + block({ type: 'answer' });
   return tr('不冲突，我把它记成补充说明，交给 {0}。', [open[0].id]) + block({ type: 'note', why: tr('补充要求，不影响现有分工'), notes: [{ task: open[0].id, text }] });
 }
 
@@ -101,7 +111,7 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
 
   // ---- 任务协作：规划 / 审阅 / 子任务 / 总结 ----
   if (system.includes(tr('为这次任务的合并起草提交说明'))) return stream(tr('演示：合并已通过的任务改动'), onDelta, signal);
-  if (system.includes(tr('这次任务协作的协调者'))) {
+  if (system.includes(tr('tasks.planFormat'))) {
     const goal = prompt.split(tr('# 总目标\n{0}', [''])).at(-1).split('\n</')[0];
     if (system.includes(tr('## 先问还是直接规划')) && goal.includes(tr('含糊'))) {
       const questions = [
@@ -117,11 +127,42 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
       { id: 'T3', title: tr('汇总成方案'), assignee: all[2] || all[0], deps: ['T1', 'T2'], spec: tr('读 需求.md 和 实现.md，写 方案.md。') },
     ];
     const assumptions = [tr('（演示）沿用共享文件夹里现有的文件结构')];
-    return stream(tr('我把目标拆成三步，前两步可以同时做。\n\n```json\n{0}\n```', [JSON.stringify({ tasks, assumptions }, null, 1)]), onDelta, signal);
+    const acceptance = [tr('本次子任务修改了至少一个文件')];
+    return stream(tr('我把目标拆成三步，前两步可以同时做。\n\n```json\n{0}\n```', [JSON.stringify({ tasks, assumptions, acceptance }, null, 1)]), onDelta, signal);
   }
   if (system.includes(tr('请你审阅计划'))) return stream(tr('[同意]'), onDelta, signal);
+  if (system === tr('tasks.verifier', [me])) {
+    const line = prompt.split(tr('验收标准\n{0}', [''])).at(-1).split('\n')[0];
+    const changed = prompt.includes('{"file":');
+    const verdicts = JSON.parse(line).map(item => item === tr('本次子任务修改了至少一个文件')
+      ? { item, result: changed ? 'pass' : 'fail', why: changed ? '' : tr('本次没有文件改动') }
+      : { item, result: 'unsure', why: '' });
+    return stream(JSON.stringify({ verdicts }), onDelta, signal);
+  }
+  if (system === tr('tasks.backlogGoal', [me])) {
+    const items = [...prompt.matchAll(/^<(?:消息 |message )[^>]+>\n([\s\S]*?)\n<\//gm)].map(m => m[1]);
+    return { text: JSON.stringify({ type: 'propose', objective: items.join(tr('、')) }) };
+  }
+  if (system === tr('tasks.improvements', [me])) {
+    return { text: JSON.stringify({ ideas: [tr('给项目补一份快速上手示例')] }) };
+  }
+  if (system === tr('thread.conclude', [me])) {
+    const items = [...prompt.matchAll(/^<(?:消息|message) (?:来自="我"|from="Me")>\n([\s\S]*?)\n<\//gmi)].map(m => m[1].replace(/\s+/g, ' ').trim());
+    return { text: JSON.stringify({ ideas: items.slice(-2) }) };
+  }
+  const requested = ['idea', 'discuss', 'note', 'change', 'answer'].find(type =>
+    system.endsWith(tr('用户指定按 {0} 重新处理这条原话，必须按该类型回复并给全所需字段。', [type])));
+  if (system.startsWith(tr('tasks.idle', [me]))) {
+    const latest = prompt.split(tr('# 用户刚发来的消息')).at(-1);
+    const goal = (latest.match(/>\n([\s\S]*?)\n<\//) || [,''])[1].trim();
+    if (requested === 'discuss' || (!requested && isDiscussion(goal))) return { text: JSON.stringify(discussion(goal)) };
+    if (requested === 'idea' || (!requested && isIdea(goal))) return { text: JSON.stringify({ type: 'idea', text: goal }) };
+    const answer = requested === 'answer' || !goal || /[?？]/.test(goal);
+    const decision = answer ? { type: 'answer' } : { type: 'propose', objective: goal };
+    return stream((answer ? tr('（演示）上一轮已结束，可以查看计划和总结。') : '') + '\n```json\n' + JSON.stringify(decision) + '\n```', onDelta, signal);
+  }
   // ---- 任务空间：你中途发来的消息，协调者判断怎么处理 ----
-  if (system.includes(tr('又发来一条消息'))) return stream(mockTriage(prompt, members.length ? [me, ...members.filter((n) => n !== me)] : [me]), onDelta, signal);
+  if (system.includes(tr('又发来一条消息'))) return stream(mockTriage(prompt, members.length ? [me, ...members.filter((n) => n !== me)] : [me], requested), onDelta, signal);
   // ---- 聊天空间 → 任务空间：把选出的讨论提炼成目标 ----
   if (system.includes(tr('提炼成任务目标'))) return stream(tr('（演示）把讨论里定下的方案做出来\n\n- 要做：按讨论里的方案改共享文件夹里的文档\n- 已定：先写要点，再汇总\n- 不做：发布和部署\n- 完成标准：方案.md 写好，大家看过没有异议\n\n待定：无'), onDelta, signal);
   // ---- 整理导入的对话 ----

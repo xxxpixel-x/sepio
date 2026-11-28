@@ -2,7 +2,7 @@
 import { currentPage, hasPage, openPage } from './pages.js';
 import { onSlotsChange } from './slots.js';
 import { openDeleteSpaceModal, openNewSpaceModal } from './space-form.js';
-import { $, ICON, api, avatarHtml, emptyHtml, esc, load, relTime, state, store, toast, tr } from './util.js';
+import { $, ICON, api, avatarHtml, emptyHtml, esc, load, plainPreview, relTime, state, store, toast, tr } from './util.js';
 
 // ---------------- 侧栏 ----------------
 export async function refreshSpaces() {
@@ -11,17 +11,8 @@ export async function refreshSpaces() {
 }
 let spacesTimer = null;
 export const refreshSpacesSoon = () => { clearTimeout(spacesTimer); spacesTimer = setTimeout(refreshSpaces, 800); };
-// 去掉 Markdown 符号，只留文字（用于一行预览）
-const plain = (s) => String(s)
-  .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-  .replace(/(\*\*|__)(.+?)\1/g, '$2')
-  .replace(/\*([^*\n]+)\*/g, '$1')
-  .replace(/`/g, '')
-  .replace(/(^|[：:\s])#{1,6}\s+/g, '$1')
-  .replace(/^\s*(#{1,6}|>|[-*•]|\d+[.)、])\s*/gm, '')
-  .replace(/\s+/g, ' ')
-  .trim();
 const expandedSchedules = new Set();
+let archivesOpen = false;
 let revealedSpaceId = null;
 export function renderSpaceList() {
   const list = $('#spaceList');
@@ -31,20 +22,22 @@ export function renderSpaceList() {
     : s.needsYou ? `<b class="tag">${tr('等你处理')}</b>`
       : `<span class="when">${relTime(s.lastAt || s.updatedAt)}</span>`);
   // 图标区分两类空间；正在干活的空间图标旁有一个小点，结束了的任务空间变淡
-  const kindTitle = (s) => (s.kind === 'task' ? (s.finished ? tr('任务空间（已结束）') : tr('任务空间')) : s.readOnly ? tr('聊天空间（文件暂时只读）') : tr('聊天空间'));
+  const kindTitle = (s) => (s.kind === 'task' ? tr('任务空间') : s.readOnly ? tr('聊天空间（文件暂时只读）') : tr('聊天空间'));
   // 单人聊天（只有一个成员的聊天空间）显示这个 AI 的头像
   const solo = (s) => (s.kind !== 'task' && s.members?.length === 1 && s.members[0].engine ? s.members[0] : null);
   const icon = (s) => { const m = solo(s); return m ? avatarHtml(m.engine, m.name) : ICON[s.kind === 'task' ? 'task' : 'chat']; };
   const item = (s) => `
-    <a class="space-item ${s.id === state.space?.id ? 'active' : ''} ${s.finished ? 'finished' : ''}" href="#/space/${esc(s.id)}" data-space-id="${esc(s.id)}">
+    <a class="space-item ${s.id === state.space?.id ? 'active' : ''} ${s.archived ? 'finished' : ''}" href="#/space/${esc(s.id)}" data-space-id="${esc(s.id)}">
       <span class="si-icon ${s.running ? 'live' : ''}" title="${solo(s) ? esc(solo(s).name) : kindTitle(s)}">${icon(s)}</span>
       <span class="si-body">
         <span class="t"><span class="title">${esc(s.title)}</span>${side(s)}</span>
-        <span class="p">${s.finished ? tr('已结束 · ') : ''}${s.preview ? esc(plain(s.preview)) : tr('还没有消息')}</span>
+        <span class="p">${s.finished && !s.archived ? tr('空闲') + ' · ' : ''}${s.preview ? esc(plainPreview(s.preview)) : tr('还没有消息')}</span>
       </span>
     </a>`;
   const groups = new Map();
-  for (const s of state.spaces) {
+  const visible = state.spaces.filter(s => !s.archived);
+  const archived = state.spaces.filter(s => s.archived);
+  for (const s of visible) {
     if (s.scheduleId == null) continue;
     if (!groups.has(s.scheduleId)) groups.set(s.scheduleId, []);
     groups.get(s.scheduleId).push(s);
@@ -53,7 +46,7 @@ export function renderSpaceList() {
   const older = groups.get(active?.scheduleId)?.slice(1).some((s) => s.id === active.id);
   if (older && revealedSpaceId !== active.id) expandedSchedules.add(active.scheduleId);
   revealedSpaceId = older ? active.id : null;
-  list.innerHTML = state.spaces.map((s) => {
+  list.innerHTML = visible.map((s) => {
     const group = groups.get(s.scheduleId);
     if (!group || group.length === 1) return item(s);
     if (s !== group[0]) return '';
@@ -61,8 +54,13 @@ export function renderSpaceList() {
     return `${item(s)}<button type="button" class="schedule-earlier" data-schedule-group="${esc(s.scheduleId)}"
       aria-expanded="${esc(open)}">${ICON.chevron}${esc(tr('更早的 {0} 个', [group.length - 1]))}</button>
       <div class="schedule-older-spaces"${open ? '' : ' hidden'}>${group.slice(1).map(item).join('')}</div>`;
-  }).join('');
+  }).join('') + (archived.length ? `<button type="button" class="schedule-earlier" data-archives aria-expanded="${archivesOpen}">${ICON.chevron}${tr('已归档')} (${archived.length})</button>
+    <div class="schedule-older-spaces" ${archivesOpen ? '' : 'hidden'}>${archived.map(s => `<div class="archived-space">${item(s)}
+      <button type="button" class="btn sm" data-restore="${esc(s.id)}" aria-label="${esc(tr('恢复「{0}」', [s.title]))}">${tr('恢复空间')}</button></div>`).join('')}</div>` : '');
   list.onclick = (event) => {
+    if (event.target.closest('[data-archives]')) { archivesOpen = !archivesOpen; renderSpaceList(); return; }
+    const restore = event.target.closest('[data-restore]');
+    if (restore) { setSpaceArchived(restore.dataset.restore, false); return; }
     const button = event.target.closest('[data-schedule-group]');
     if (!button) return;
     event.stopPropagation();
@@ -73,14 +71,24 @@ export function renderSpaceList() {
     button.nextElementSibling.hidden = !open;
   };
 }
+export async function setSpaceArchived(id, archived) {
+  try {
+    await api(`/api/spaces/${id}/run/${archived ? 'round-archive' : 'round-restore'}`, { method: 'POST', body: {} });
+    await refreshSpaces();
+  } catch (error) { toast(error.message, 'error'); }
+}
 function hideSpaceMenu() { $('#spaceMenu').hidden = true; }
 function openSpaceMenu(item, x, y) {
   const menu = $('#spaceMenu');
   menu.dataset.spaceId = item.dataset.spaceId;
+  const space = state.spaces.find(s => s.id === item.dataset.spaceId);
+  const archive = $('[data-space-archive]', menu);
+  archive.hidden = space?.kind !== 'task';
+  archive.textContent = space?.archived ? tr('恢复空间') : tr('归档空间');
   menu.hidden = false;
   menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
-  $('button', menu).focus();
+  $('button:not([hidden])', menu).focus();
 }
 $('#spaceList').addEventListener('contextmenu', (e) => {
   const item = e.target.closest('[data-space-id]');
@@ -110,6 +118,10 @@ $('#spaceMenu').addEventListener('click', async (e) => {
   if (!e.target.closest('button')) return;
   const id = $('#spaceMenu').dataset.spaceId;
   hideSpaceMenu();
+  if (e.target.closest('[data-space-archive]')) {
+    await setSpaceArchived(id, !state.spaces.find(s => s.id === id)?.archived);
+    return;
+  }
   try {
     const sp = state.space?.id === id ? state.space : await api(`/api/spaces/${id}`);
     openDeleteSpaceModal(sp);

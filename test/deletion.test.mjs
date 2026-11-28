@@ -67,12 +67,13 @@ test('legacy cleanup rejects malformed IDs, mismatched records and redirected di
   assert.equal(fs.readdirSync(spaces).filter(name => name.endsWith('.json')).length, warn.mock.callCount());
 });
 
-test('startup cleanup also preserves a legacy managed folder used by a current space', async (t) => {
+test('startup backs up unreferenced siblings at each level of a shared managed folder', async (t) => {
   const root = tempDir(t);
   const owner = makeSpace(root);
   const sub = path.join(owner.workspacePath, 'sub');
   fs.mkdirSync(sub);
   fs.writeFileSync(path.join(sub, 'keep.txt'), 'keep');
+  owner.writeFile('sibling.txt', 'move me');
   makeSpace(root, { workspace: { type: 'folder', path: sub } });
   delete owner.data.kind;
   owner.save();
@@ -80,6 +81,124 @@ test('startup cleanup also preserves a legacy managed folder used by a current s
   t.after(() => server.close());
   assert.equal(fs.existsSync(owner.store.file(owner.id)), false);
   assert.equal(fs.readFileSync(path.join(sub, 'keep.txt'), 'utf8'), 'keep');
+  const { legacyBackupDir } = await (await apiRequest(server, '/api/app')).json();
+  assert.equal(fs.readFileSync(path.join(legacyBackupDir, owner.id, 'files', 'sibling.txt'), 'utf8'), 'move me');
+  assert.ok(fs.existsSync(path.join(legacyBackupDir, owner.id, 'history.json')));
+  assert.ok(!fs.existsSync(path.join(owner.workspacePath, 'sibling.txt')));
+  assert.ok(!fs.existsSync(path.join(legacyBackupDir, owner.id, 'files', 'sub')));
+});
+
+test('a current task opens the same managed project after its legacy owner is backed up', async t => {
+  const root = tempDir(), owner = makeSpace(root);
+  owner.writeFile('shared.txt', 'shared project');
+  const task = makeSpace(root, { workspace: { type: 'folder', path: owner.workspacePath } });
+  task.data.kind = 'task';
+  task.data.workspace.managedSpaceId = owner.id;
+  task.save();
+  delete owner.data.kind;
+  owner.save();
+  const server = await startServer({ port: 0, dataDir: path.join(root, 'data'), mock: true });
+  t.after(() => server.close());
+  const info = await (await apiRequest(server, '/api/app')).json();
+  assert.equal(info.backedUpLegacy, 1);
+  assert.ok(fs.existsSync(path.join(info.legacyBackupDir, owner.id + '.json')));
+  assert.ok(!fs.existsSync(path.join(info.legacyBackupDir, owner.id, 'files')));
+  const current = await (await apiRequest(server, '/api/spaces/' + task.id)).json();
+  assert.equal(current.kind, 'task');
+  assert.equal(current.workspacePath, owner.workspacePath);
+  const file = await apiRequest(server, '/api/spaces/' + task.id + '/file?path=shared.txt');
+  assert.equal((await file.json()).content, 'shared project');
+});
+
+test('a stored workspace reached through a link in a legacy space keeps the link in place', async t => {
+  const root = tempDir(), owner = makeSpace(root);
+  const external = path.join(root, 'external'), link = path.join(owner.dir, 'linked-project');
+  fs.mkdirSync(external);
+  fs.writeFileSync(path.join(external, 'keep.txt'), 'external fixture');
+  fs.symlinkSync(external, link, process.platform === 'win32' ? 'junction' : 'dir');
+  makeSpace(root, { workspace: { type: 'folder', path: link } });
+  delete owner.data.kind;
+  owner.save();
+  const server = await startServer({ port: 0, dataDir: path.join(root, 'data'), mock: true });
+  t.after(() => server.close());
+  const info = await (await apiRequest(server, '/api/app')).json();
+  assert.equal(info.backedUpLegacy, 1);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  assert.equal(fs.readFileSync(path.join(link, 'keep.txt'), 'utf8'), 'external fixture');
+  assert.ok(fs.existsSync(path.join(info.legacyBackupDir, owner.id, 'files')));
+});
+
+test('each startup reserves a fresh backup even with the same timestamp and record names', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 2, 3, 4, 5) });
+  const dataDir = tempDir(), spaces = path.join(dataDir, 'spaces');
+  fs.mkdirSync(spaces);
+  const backups = [];
+  for (const title of ['first', 'second']) {
+    for (const id of ['old-space-one', 'old-space-two']) {
+      fs.writeFileSync(path.join(spaces, id + '.json'), JSON.stringify({ id, title }));
+    }
+    const server = await startServer({ port: 0, dataDir, mock: true });
+    try {
+      const info = await (await apiRequest(server, '/api/app')).json();
+      assert.equal(info.backedUpLegacy, 2);
+      backups.push(info.legacyBackupDir);
+    } finally { server.close(); }
+  }
+  assert.equal(backups[1], backups[0] + '-1');
+  for (const [i, dir] of backups.entries()) {
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['old-space-one.json', 'old-space-two.json']);
+    for (const file of fs.readdirSync(dir)) assert.equal(JSON.parse(fs.readFileSync(path.join(dir, file))).title, ['first', 'second'][i]);
+  }
+});
+
+test('a failed record rename restores the data and the next startup retries', async t => {
+  const root = tempDir(), owner = makeSpace(root), dataDir = path.join(root, 'data');
+  owner.writeFile('draft.txt', 'original draft');
+  delete owner.data.kind;
+  owner.save();
+  const record = owner.store.file(owner.id), saved = fs.readFileSync(record);
+  const rename = fs.renameSync;
+  const failure = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === record) throw Object.assign(new Error('fixture EXDEV'), { code: 'EXDEV' });
+    return rename(from, to);
+  });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const first = await startServer({ port: 0, dataDir, mock: true });
+  try {
+    const info = await (await apiRequest(first, '/api/app')).json();
+    assert.equal(info.backedUpLegacy, 0);
+    assert.equal(info.legacyBackupDir, null);
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(warn.mock.calls[0].arguments[0], /fixture EXDEV/);
+    assert.deepEqual(fs.readFileSync(record), saved);
+    assert.equal(fs.readFileSync(path.join(owner.workspacePath, 'draft.txt'), 'utf8'), 'original draft');
+  } finally { first.close(); failure.mock.restore(); }
+  const retry = await startServer({ port: 0, dataDir, mock: true });
+  t.after(() => retry.close());
+  const info = await (await apiRequest(retry, '/api/app')).json();
+  assert.equal(info.backedUpLegacy, 1);
+  assert.deepEqual(fs.readFileSync(path.join(info.legacyBackupDir, owner.id + '.json')), saved);
+  assert.equal(fs.readFileSync(path.join(info.legacyBackupDir, owner.id, 'files', 'draft.txt'), 'utf8'), 'original draft');
+  assert.ok(!fs.existsSync(record) && !fs.existsSync(owner.dir));
+});
+
+test('startup leaves a legacy space in place when its backup root points outside the data directory', async t => {
+  const root = tempDir(), owner = makeSpace(root), dataDir = path.join(root, 'data');
+  owner.writeFile('draft.txt', 'original draft');
+  delete owner.data.kind;
+  owner.save();
+  const external = path.join(root, 'external');
+  fs.mkdirSync(external);
+  fs.symlinkSync(external, path.join(dataDir, 'legacy-backup'), process.platform === 'win32' ? 'junction' : 'dir');
+  const warn = t.mock.method(console, 'warn', () => {});
+  const server = await startServer({ port: 0, dataDir, mock: true });
+  t.after(() => server.close());
+  const info = await (await apiRequest(server, '/api/app')).json();
+  assert.equal(info.backedUpLegacy, 0);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.ok(fs.existsSync(owner.store.file(owner.id)));
+  assert.equal(fs.readFileSync(path.join(owner.workspacePath, 'draft.txt'), 'utf8'), 'original draft');
+  assert.deepEqual(fs.readdirSync(external), []);
 });
 
 for (const activity of ['chat', 'planning', 'worker', 'topic import']) {

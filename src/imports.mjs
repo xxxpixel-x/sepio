@@ -183,6 +183,7 @@ function pickMember(host, engine, memberId) {
 }
 
 function assertIdle(host) {
+  host.assertWritable?.();
   if (host.chatRunning) throw new Error(tr('请先停止当前讨论再导入'));
   if (host.importing) throw new Error(tr('正在整理另一段导入的对话，稍等'));
 }
@@ -441,6 +442,7 @@ export function syncBriefs(host, changes) {
 
 /** 处理简报上待确认的修改：accept 采用（以文件为准），revert 撤销（文件恢复成确认过的版本）。 */
 export function resolveBrief(host, id, action) {
+  host.assertWritable?.();
   const m = rootOf(host, id);
   if (m.mode !== 'topic' || !m.briefPending) throw new Error(tr('简报没有待确认的修改'));
   if (action === 'accept') {

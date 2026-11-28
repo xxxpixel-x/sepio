@@ -15,7 +15,7 @@ const isPlanner = (o) => o.system.includes('这次任务协作的协调者');
 const isTriage = (o) => o.system.includes('又发来一条消息');
 
 /** 一个任务空间：T1、T2 两个子任务；worker 由 work(opts) 决定怎么做。 */
-async function taskSpace(t, { work, decide, planConfirm = 'manual', tasks } = {}) {
+async function taskSpace(t, { work, decide, autonomy = 'step', tasks } = {}) {
   const space = makeSpace(tempDir(t));
   t.after(() => settleSpace(space));
   const calls = [];
@@ -30,7 +30,7 @@ async function taskSpace(t, { work, decide, planConfirm = 'manual', tasks } = {}
     if (opts.system.includes('写一份简洁的总结')) return { text: '### 完成了什么\n都做完了' };
     return work ? work(opts) : { text: '做完了。\n结果：完成' };
   };
-  await beginTask(space, { objective: '写一份方案', discuss: false, planConfirm });
+  await beginTask(space, { objective: '写一份方案', discuss: false, autonomy });
   return { space, calls };
 }
 
@@ -135,14 +135,133 @@ test('a conflicting message stops the running task, discards its edits, and wait
   await until(() => space.run.task('T1').status, (s) => s === 'review');
 });
 
+test('discarding a direct attempt during verification keeps later edits and sensitive files on the decision', async t => {
+  const task = { id: 'T1', title: '编辑文件', assignee: 'Alice', deps: [], spec: '改文件', acceptance: ['完成编辑'] };
+  let verifying = false;
+  const { space } = await taskSpace(t, {
+    tasks: [task],
+    work(opts) {
+      if (opts.system.includes('负责独立验证')) {
+        verifying = true;
+        return new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new AbortedError()), { once: true }));
+      }
+      for (const file of ['a.txt', 'b.txt', '.env']) fs.writeFileSync(path.join(opts.cwd, file), 'worker fixture');
+      return { text: '已编辑。\n结果：完成' };
+    },
+    decide: () => triage('停下这次编辑。', { type: 'change', stop: [{ task: 'T1', keep: false }], tasks: [{ ...task, spec: '重新编辑' }] }),
+  });
+  const file = name => path.join(space.workspacePath, name);
+  fs.writeFileSync(file('b.txt'), 'before');
+  await until(() => space.run.data.status, s => s === 'plan_review');
+  await space.runAction('approve-plan');
+  await until(() => verifying, Boolean);
+  fs.writeFileSync(file('a.txt'), 'saved in my editor');
+  space.userMessage('先丢掉这一次的改动');
+  const reply = await until(() => space.data.messages.find(m => m.decision), Boolean);
+  const [stopped] = reply.decision.stopped;
+  assert.deepEqual(stopped.keptFiles.toSorted(), ['.env', 'a.txt']);
+  assert.deepEqual(stopped.unavailableFiles, ['.env']);
+  assert.equal(fs.readFileSync(file('a.txt'), 'utf8'), 'saved in my editor');
+  assert.equal(fs.readFileSync(file('b.txt'), 'utf8'), 'before');
+  assert.equal(fs.readFileSync(file('.env'), 'utf8'), 'worker fixture');
+  const stoppedTask = space.run.task('T1');
+  assert.deepEqual(stoppedTask.changes.map(c => c.path).sort(), ['.env', 'a.txt']);
+  for (const name of stopped.keptFiles) assert.ok(stoppedTask.attempts.at(-1).note.includes(name));
+});
+
+test('undo-task skips older edits of a conflicted file, sensitive files and a recreated binary, and still restores other files', async t => {
+  let attempts = 0;
+  const { space } = await taskSpace(t, { work(opts) {
+    attempts++;
+    for (const name of ['a.txt', 'b.txt', '.env']) fs.writeFileSync(path.join(opts.cwd, name), 'fictional edit ' + attempts);
+    if (attempts === 1) fs.unlinkSync(path.join(opts.cwd, 'recreated.txt'));
+    return { text: '已编辑。\n结果：完成' };
+  } });
+  const file = name => path.join(space.workspacePath, name);
+  fs.writeFileSync(file('b.txt'), 'before');
+  fs.writeFileSync(file('recreated.txt'), 'before deletion');
+  await until(() => space.run.data.status, s => s === 'plan_review');
+  await space.runAction('approve-plan');
+  const task = space.run.task('T1');
+  await until(() => task.status, s => s === 'review');
+  await space.runAction('reject-task', { taskId: 'T1', feedback: '再修一次' });
+  await until(() => task.status, s => s === 'review' && attempts === 2);
+  const originalIds = task.changes.find(c => c.path === 'a.txt').ids;
+  assert.equal(originalIds.length, 2);
+  // 恰好与较早那次 AI 版本相同，不能借此撤销用户这次保存。
+  fs.writeFileSync(file('a.txt'), 'fictional edit 1');
+  const binary = Buffer.from([0, 1, 255]);
+  fs.writeFileSync(file('recreated.txt'), binary);
+  const undo = () => space.runAction('undo-task', { taskId: 'T1' });
+  const result = await undo();
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.keptFiles.toSorted(), ['.env', 'a.txt', 'recreated.txt']);
+  assert.equal(task.undone, false);
+  assert.deepEqual(task.changes.map(c => c.path).sort(), result.keptFiles.toSorted());
+  assert.deepEqual(task.changes.find(c => c.path === 'a.txt').ids, originalIds);
+  assert.equal(fs.readFileSync(file('a.txt'), 'utf8'), 'fictional edit 1');
+  assert.equal(fs.readFileSync(file('b.txt'), 'utf8'), 'before');
+  assert.equal(fs.readFileSync(file('.env'), 'utf8'), 'fictional edit 2');
+  assert.deepEqual(fs.readFileSync(file('recreated.txt')), binary);
+  assert.deepEqual(await undo(), result);
+});
+
+test('partial undo updates remaining history IDs and handles missing records on a retry', async t => {
+  const { space } = await taskSpace(t);
+  await until(() => space.run.data.status, s => s === 'plan_review');
+  const task = space.run.task('T1'), ws = space.ws;
+  const [old] = ws.write('a.txt', 'first', 'Alice');
+  ws.write('a.txt', 'external text', '我');
+  const [latest] = ws.write('a.txt', 'second', 'Alice');
+  const [other] = ws.write('b.txt', 'temporary', 'Alice');
+  task.changes = [{ ...latest, ids: [old.id, latest.id] }, other];
+  const undo = () => space.runAction('undo-task', { taskId: 'T1' });
+  assert.deepEqual(await undo(), { ok: false, keptFiles: ['a.txt'] });
+  assert.deepEqual(task.changes[0].ids, [old.id]);
+  assert.equal(task.changes[0].id, old.id);
+  assert.equal(ws.read('a.txt'), 'external text');
+  ws.write('a.txt', 'first', '我');
+  assert.deepEqual(await undo(), { ok: true, keptFiles: [] });
+  assert.equal(task.undone, true);
+  assert.deepEqual(task.changes, []);
+
+  // 旧空间也可能只保存单个 id，其对应的工作区历史已被淘汰。
+  task.changes = [{ id: 'expired-id', path: 'expired.txt' }];
+  assert.deepEqual(await undo(), { ok: false, keptFiles: ['expired.txt'] });
+  assert.equal(task.undone, false);
+  assert.deepEqual(task.changes, [{ id: 'expired-id', path: 'expired.txt' }]);
+});
+
+test('retrying a discard after an I/O error only undoes outstanding records', async t => {
+  const { space } = await taskSpace(t);
+  await until(() => space.run.data.status, s => s === 'plan_review');
+  const task = space.run.task('T1'), ws = space.ws;
+  const [a] = ws.write('a.txt', 'worker a', 'Alice');
+  const [b] = ws.write('b.txt', 'worker b', 'Alice');
+  task.changes = [a, b];
+  const attempt = { changeIds: [a.id, b.id] };
+  const undo = ws.undo.bind(ws);
+  const failure = t.mock.method(ws, 'undo', id => {
+    if (id === a.id) throw new Error('fixture EIO');
+    return undo(id);
+  });
+  await assert.rejects(space.run.discardAttempt(task, attempt), /fixture EIO/);
+  assert.deepEqual(task.changes, [a]);
+  failure.mock.restore();
+  ws.write('b.txt', 'worker b', '我'); // 已经撤销的文件由用户重新创建，内容碰巧相同。
+  assert.deepEqual(await space.run.discardAttempt(task, attempt), []);
+  assert.deepEqual(task.changes, []);
+  assert.equal(ws.read('b.txt'), 'worker b');
+  assert.ok(!fs.existsSync(path.join(space.workspacePath, 'a.txt')));
+});
+
 test('auto-confirm starts right after planning, and a new requirement after the summary reopens the run', async (t) => {
   let next;
   const { space } = await taskSpace(t, {
-    planConfirm: 'auto',
+    autonomy: 'auto',
     tasks: [{ id: 'T1', title: '写需求', assignee: 'Alice', deps: [], spec: '写 需求.md' }],
     decide: () => next,
   });
-  space.run.data.autoApprove = true;
   await until(() => space.run.data.status, (s) => s === 'done');
   assert.equal(space.data.messages.filter((m) => m.kind === 'summary').length, 1);
 
@@ -157,17 +276,22 @@ test('auto-confirm starts right after planning, and a new requirement after the 
   assert.equal(space.run.task('T1').attempts.length, 1, 'Approved tasks are not redone');
 });
 
-test('server: legacy spaces are removed, folders lock across spaces, and summaries go back to chat', { timeout: 60000 }, async (t) => {
+test('server: legacy spaces are backed up, folders lock across spaces, and summaries go back to chat', { timeout: 60000 }, async (t) => {
   const root = tempDir(t);
   const dataDir = path.join(root, 'data');
   const legacyId = '11111111-2222-3333-4444-555555555555';
   const own = path.join(root, 'own-folder');
   fs.mkdirSync(own);
   fs.writeFileSync(path.join(own, 'keep.txt'), 'keep');
-  fs.mkdirSync(path.join(dataDir, 'spaces', legacyId, 'files'), { recursive: true });
-  fs.writeFileSync(path.join(dataDir, 'spaces', `${legacyId}.json`), JSON.stringify({ id: legacyId, title: '旧空间', members: [], messages: [], runs: [], workspace: { type: 'folder', path: own } }));
+  const spacesDir = path.join(dataDir, 'spaces');
+  const saved = JSON.stringify({ id: legacyId, title: '旧空间', members: [], messages: [], runs: [], workspace: { type: 'folder', path: own } }, null, 2);
+  const bytes = Buffer.from([0, 18, 255, 34]);
+  fs.mkdirSync(path.join(spacesDir, legacyId, 'files'), { recursive: true });
+  fs.writeFileSync(path.join(spacesDir, legacyId, 'files', 'asset.bin'), bytes);
+  fs.writeFileSync(path.join(spacesDir, legacyId + '.json'), saved);
 
-  const server = await startServer({ port: 0, dataDir, mock: true, hooks: { locales: () => ['zh-CN'] } });
+  const opened = [];
+  const server = await startServer({ port: 0, dataDir, mock: true, hooks: { locales: () => ['zh-CN'], openPath: p => { opened.push(p); } } });
   t.after(() => server.close());
   server.allowFolder(own);
   const api = async (p, body, method = body ? 'POST' : 'GET') => {
@@ -176,10 +300,23 @@ test('server: legacy spaces are removed, folders lock across spaces, and summari
   };
   const read = async (p) => (await api(p)).body;
 
-  assert.equal((await read('/api/app')).removedLegacy, 1);
+  const { backedUpLegacy, legacyBackupDir } = await read('/api/app');
+  assert.equal(backedUpLegacy, 1);
+  assert.equal(path.dirname(legacyBackupDir), path.join(fs.realpathSync.native(dataDir), 'legacy-backup'));
   assert.equal((await read('/api/spaces')).length, 0);
-  assert.equal(fs.existsSync(path.join(dataDir, 'spaces', legacyId)), false);
+  assert.equal(fs.existsSync(path.join(spacesDir, legacyId)), false);
+  assert.equal(fs.existsSync(path.join(spacesDir, legacyId + '.json')), false);
+  assert.equal(fs.readFileSync(path.join(legacyBackupDir, legacyId + '.json'), 'utf8'), saved);
+  assert.deepEqual(fs.readFileSync(path.join(legacyBackupDir, legacyId, 'files', 'asset.bin')), bytes);
   assert.equal(fs.readFileSync(path.join(own, 'keep.txt'), 'utf8'), 'keep', 'Folders you chose are never touched');
+  assert.equal((await api('/api/open-path', { path: legacyBackupDir })).status, 200);
+  for (const p of [path.dirname(legacyBackupDir), path.join(legacyBackupDir, legacyId + '.json')]) {
+    assert.equal((await api('/api/open-path', { path: p })).status, 403);
+  }
+  fs.renameSync(legacyBackupDir, legacyBackupDir + '-saved');
+  fs.symlinkSync(own, legacyBackupDir, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal((await api('/api/open-path', { path: legacyBackupDir })).status, 403);
+  assert.deepEqual(opened, [legacyBackupDir]);
 
   const members = [{ engine: 'claude-code', name: 'Alice' }, { engine: 'codex', name: 'Bob' }];
   const chat = (await api('/api/spaces', { title: '讨论', members, workspace: { type: 'folder', path: own } })).body;
@@ -191,7 +328,7 @@ test('server: legacy spaces are removed, folders lock across spaces, and summari
   assert.match(distilled.text, /演示/);
 
   assert.equal((await api('/api/spaces', { kind: 'task', members })).status, 400, 'A task space needs a goal');
-  const created = await api('/api/spaces', { kind: 'task', objective: distilled.text, members, planConfirm: 'auto', discuss: false, autoApprove: false, workspace: { type: 'folder', path: own }, source: { spaceId: chat.id, messages: ids.length } });
+  const created = await api('/api/spaces', { kind: 'task', objective: distilled.text, members, autonomy: 'step', discuss: false, workspace: { type: 'folder', path: own }, source: { spaceId: chat.id, messages: ids.length } });
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const task = created.body;
   assert.equal(task.kind, 'task');
@@ -199,6 +336,8 @@ test('server: legacy spaces are removed, folders lock across spaces, and summari
   assert.equal((await api(`/api/spaces/${chat.id}/run/resume`, {})).status, 400, 'Chat spaces have no task');
 
   // 依次直接改执行期间：聊天空间只读，聊天照常
+  await until(() => read(`/api/spaces/${task.id}`), s => s.run.status === 'plan_review');
+  assert.equal((await api(`/api/spaces/${task.id}/run/approve-plan`, {})).status, 200);
   const locked = await until(() => read(`/api/spaces/${chat.id}`), (s) => !!s.readOnly);
   assert.equal(locked.readOnly.spaceId, task.id);
   const upload = await api(`/api/spaces/${chat.id}/attachments`, { name: 'x.txt', data: 'eA==' });
@@ -224,7 +363,7 @@ test('server: legacy spaces are removed, folders lock across spaces, and summari
   assert.equal(back.taskSpaceId, task.id);
   assert.match(back.text, /完成了什么/);
   const ended = await api(`/api/spaces/${task.id}/messages`, { text: '再改一下' });
-  assert.equal(ended.status, 400);
-  assert.match(ended.body.error, /已经结束/);
+  assert.equal(ended.status, 201);
+  assert.equal(ended.body.roundId, task.run.id);
   assert.equal((await read('/api/spaces')).find((s) => s.id === task.id).finished, true);
 });

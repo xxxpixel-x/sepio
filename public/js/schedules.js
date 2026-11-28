@@ -22,15 +22,17 @@ function ruleText(rule) {
   return tr('周{0} {1}', [days.join(tr('、')), rule.time]);
 }
 
-function actionText(action) {
+function actionText(action, spaces) {
   if (action.type === 'message') return tr('发消息：{0}', [action.text]);
+  if (action.type === 'propose') return tr('定时优化 · {0}', [spaces.get(action.spaceId)?.title || tr('已删除的空间')]);
   return tr('新建任务空间：{0}', [action.template.goal?.trim().split(/\r?\n/)[0] || '']);
 }
 
-function scheduleRow(schedule, { owner, disabled = false, expanded }) {
+function scheduleRow(schedule, spaces, { owner, disabled = false, expanded }) {
   const time = ruleText(schedule.rule);
-  const next = schedule.enabled && schedule.nextAt != null && tr('下次 {0}', [dateTime(schedule.nextAt, true)]);
-  const summary = [owner, actionText(schedule.action)].filter(Boolean).join(' · ');
+  const reason = schedule.unavailableReason;
+  const next = reason ? tr(reason === 'space_deleted' ? '目标空间已删除' : '空间已归档') : schedule.enabled && schedule.nextAt != null && tr('下次 {0}', [dateTime(schedule.nextAt, true)]);
+  const summary = [owner, actionText(schedule.action, spaces)].filter(Boolean).join(' · ');
   return `<div class="schedule-row" data-schedule="${esc(schedule.id)}">
     <button type="button" class="schedule-open"${disabled ? ' disabled' : ''}
       ${expanded === undefined ? '' : `aria-expanded="${esc(expanded)}"`}>
@@ -39,7 +41,7 @@ function scheduleRow(schedule, { owner, disabled = false, expanded }) {
         ${next ? `<span class="schedule-next"> · ${esc(next)}</span>` : ''}</span>
     </button>
     <label class="switch"><input type="checkbox" role="switch" data-toggle="${esc(schedule.id)}"
-      aria-label="${esc(tr('启用定时任务：{0}', [time]))}"${schedule.enabled ? ' checked' : ''}${disabled ? ' disabled' : ''}><i aria-hidden="true"></i></label>
+      aria-label="${esc(tr('启用定时任务：{0}', [time]))}"${schedule.enabled && !reason ? ' checked' : ''}${disabled || reason ? ' disabled' : ''}><i aria-hidden="true"></i></label>
   </div>`;
 }
 
@@ -112,7 +114,7 @@ function watchList(el, read, draw, watchSpaces = false) {
 }
 
 function spaceTemplate(space) {
-  const run = space.run;
+  const run = space.taskSettings || space.run;
   return {
     title: space.title,
     members: space.members.map(({ engine, source, name, model, effort, persona, color, id, roleId, roleCustomized, skills, mcp }) =>
@@ -120,9 +122,8 @@ function spaceTemplate(space) {
     coordinatorId: run ? run.coordinatorId : space.members[0]?.id,
     workspace: { type: 'folder', path: space.workspacePath },
     access: space.access,
-    planConfirm: run?.planConfirm || 'manual',
+    autonomy: run?.autonomy || 'key', checks: run?.checks || [], maxFixes: run?.maxFixes ?? 3,
     reviewPlan: run ? run.discuss !== false : true,
-    autoApprove: !!run?.autoApprove,
     maxParallel: run?.maxParallel || 3,
   };
 }
@@ -137,7 +138,7 @@ function localInputTime(date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-function createEditor(space, schedule, close, saved) {
+function createEditor(space, schedule, close, saved, spaces) {
   const rule = schedule?.rule;
   const action = schedule?.action;
   const taskOnly = space.kind === 'task';
@@ -145,8 +146,8 @@ function createEditor(space, schedule, close, saved) {
   const { choices, access } = spaceAccessOptions(template.access, 'task');
   const selected = {
     rule: rule?.type || 'once',
-    action: taskOnly ? 'task' : action?.type || 'message',
-    plan: template.planConfirm || 'manual',
+    action: action?.type || (taskOnly ? 'task' : 'message'),
+    plan: template.autonomy || (template.autoApprove === false ? 'step' : 'key'),
   };
   const days = new Set(rule?.days || weekdays.map(([day]) => day));
   const tomorrow = new Date();
@@ -158,6 +159,11 @@ function createEditor(space, schedule, close, saved) {
   const members = (template.members || []).map((member) => member.name).join(tr('、'));
   const folder = template.workspace?.path?.split(/[\\/]/).filter(Boolean).pop();
   const hint = [members, folder].filter(Boolean).join(' · ');
+  const targets = [...spaces.values()].filter(s => s.kind === 'task' && !s.archived);
+  const targetId = action?.type === 'propose' ? action.spaceId : taskOnly ? space.id : targets[0]?.id;
+  const actions = [...(taskOnly ? [] : [['message', '发一条消息']]), ['task', '新建任务空间'], ['propose', '找可以改进的地方']];
+  const memberOptions = (target, id) => `<option value="">${esc(tr('验证成员（默认）'))}</option>` +
+    (spaces.get(target)?.members || []).map(m => `<option value="${esc(m.id)}"${m.id === id ? ' selected' : ''}>${esc(m.name)}</option>`).join('');
   const form = document.createElement('form');
   form.className = 'schedule-editor';
   form.noValidate = true;
@@ -172,14 +178,18 @@ function createEditor(space, schedule, close, saved) {
       <input type="number" name="amount" step="any" value="${esc(hours ? minutes / 60 : minutes)}" aria-label="${esc(tr('间隔'))}">
       <select name="unit" aria-label="${esc(tr('间隔单位'))}"><option value="1">${esc(tr('分钟'))}</option>
         <option value="60"${hours ? ' selected' : ''}>${esc(tr('小时'))}</option></select></div></div>
-    <div class="field"><span class="label">${esc(taskOnly ? tr('新建任务空间') : tr('动作'))}</span>
-      ${taskOnly ? '' : segment('action', '动作', [['message', '发一条消息'], ['task', '新建任务空间']])}
+    <div class="field"><span class="label">${esc(tr('动作'))}</span>
+      ${segment('action', '动作', actions)}
       <div data-pane="message"><label>${esc(tr('消息'))}<textarea name="message" rows="3" maxlength="8000" required>${esc(action?.text)}</textarea></label></div>
+      <div data-pane="propose"><label>${esc(tr('目标任务空间'))}<select name="targetId">
+        ${targets.some(s => s.id === targetId) ? '' : `<option value="">${esc(tr('请选择目标任务空间'))}</option>`}
+        ${targets.map(s => `<option value="${esc(s.id)}"${s.id === targetId ? ' selected' : ''}>${esc(s.title)}</option>`).join('')}
+      </select></label><label>${esc(tr('成员'))}<select name="memberId">${memberOptions(targetId, action?.memberId)}</select></label></div>
       <div data-pane="task"><label>${esc(tr('目标'))}<textarea name="goal" rows="3" required>${esc(template.goal ?? space.run?.objective)}</textarea></label>
         ${hint ? `<div class="hint schedule-clip" title="${esc(hint)}">${esc(hint)}</div>` : ''}
         <div class="hint">${esc(tr('AI 的权限'))} · ${esc(choices[access].desc)}</div>
-        <div class="schedule-plan"><span>${esc(tr('计划'))}</span>
-          ${segment('plan', '计划', [['manual', '等我确认'], ['auto', '自动开始']])}</div></div></div>
+        <div class="schedule-plan"><span>${esc(tr('自动化档位'))}</span>
+          ${segment('plan', '自动化档位', [['auto', '全自动'], ['key', '关键点停'], ['step', '每步都停']])}</div></div></div>
     <div class="schedule-actions">${schedule ? `<button type="button" class="btn sm danger" data-remove>${esc(tr('删除'))}</button>` : ''}
       <span class="grow"></span><button type="button" class="btn sm" data-cancel>${esc(tr('取消'))}</button>
       <button type="submit" class="btn sm primary">${esc(tr('保存'))}</button></div>`;
@@ -214,7 +224,7 @@ function createEditor(space, schedule, close, saved) {
     const validRule = readRule();
     fields.amount.setAttribute('aria-invalid', String(selected.rule === 'interval' && !validRule));
     const text = (selected.action === 'task' ? fields.goal : fields.message).value.trim();
-    const validAction = text && (selected.action === 'task' || [...text].length <= 8000);
+    const validAction = selected.action === 'propose' ? !!fields.targetId.value : text && (selected.action === 'task' || [...text].length <= 8000);
     $('button[type=submit]', form).disabled = !validRule || !validAction;
   }
   async function write(remove = false) {
@@ -224,9 +234,12 @@ function createEditor(space, schedule, close, saved) {
       const path = schedule ? `${schedulesUrl}/${schedule.id}` : schedulesUrl;
       if (remove) await api(path, { method: 'DELETE' });
       else {
-        const action = selected.action === 'message' ? { type: 'message', text: fields.message.value.trim() }
-          : { type: 'task', template: { ...template, access, goal: fields.goal.value.trim(), planConfirm: selected.plan } };
-        const body = { rule: readRule(), action };
+        let updated;
+        if (selected.action === 'propose') updated = { type: 'propose', spaceId: fields.targetId.value, max: action?.max ?? 5,
+          ...(fields.memberId.value && { memberId: fields.memberId.value }) };
+        else if (selected.action === 'message') updated = { type: 'message', text: fields.message.value.trim() };
+        else updated = { type: 'task', template: { ...template, access, goal: fields.goal.value.trim(), autonomy: selected.plan } };
+        const body = { rule: readRule(), action: updated };
         if (!schedule) body.spaceId = space.id;
         await api(path, { method: schedule ? 'PATCH' : 'POST', body });
       }
@@ -235,7 +248,10 @@ function createEditor(space, schedule, close, saved) {
     finally { form.inert = false; }
   }
   form.oninput = validate;
-  form.onchange = validate;
+  form.onchange = event => {
+    if (event.target === fields.targetId) fields.memberId.innerHTML = memberOptions(fields.targetId.value);
+    validate();
+  };
   form.onclick = (event) => {
     const button = event.target.closest('button');
     if (!button) return;
@@ -265,6 +281,7 @@ function renderSpace(el, { space }) {
   el.innerHTML = `<div class="set-list schedule-card" hidden><div data-before></div><div data-editor></div><div data-after></div></div>
     <button type="button" class="btn sm schedule-add">${ICON.plus}${esc(tr('添加'))}</button>`;
   let schedules = [];
+  let spaces = new Map(state.spaces.map(s => [s.id, s]));
   let editingId = null;
   const card = $('.schedule-card', el);
   const editor = $('[data-editor]', el);
@@ -272,7 +289,7 @@ function renderSpace(el, { space }) {
   function draw() {
     const index = schedules.findIndex((s) => s.id === editingId);
     const split = index < 0 ? schedules.length : index + 1;
-    const row = (s) => scheduleRow(s, { expanded: s.id === editingId });
+    const row = (s) => scheduleRow(s, spaces, { expanded: s.id === editingId });
     $('[data-before]', card).innerHTML = schedules.slice(0, split).map(row).join('');
     $('[data-after]', card).innerHTML = schedules.slice(split).map(row).join('');
     card.hidden = !schedules.length && !editor.firstChild;
@@ -292,7 +309,7 @@ function renderSpace(el, { space }) {
     const id = schedule?.id || null;
     if (editor.firstChild && editingId === id) { close(); return; }
     editingId = id;
-    editor.replaceChildren(createEditor(space, schedule, close, () => { close(); view.refresh(); }));
+    editor.replaceChildren(createEditor(space, schedule, close, () => { close(); view.refresh(); }, spaces));
     draw();
     $('.seg-btn.on', editor).focus();
   }
@@ -301,20 +318,22 @@ function renderSpace(el, { space }) {
     const button = event.target.closest('.schedule-open');
     if (button) open(schedules.find((s) => s.id === button.parentElement.dataset.schedule));
   };
-  const view = watchList(el, () => api(`${schedulesUrl}?spaceId=${encodeURIComponent(space.id)}`), (data) => {
+  const view = watchList(el, () => Promise.all([api(`${schedulesUrl}?spaceId=${encodeURIComponent(space.id)}`), api('/api/spaces')]), ([data, list]) => {
     schedules = data;
+    spaces = new Map(list.map(s => [s.id, s]));
     draw();
-  });
+  }, true);
   spaceView = view;
 }
 
 function runRow(run, schedule, spaces) {
   const results = {
-    ok: tr('成功'), failed: tr('失败'), skipped: tr('上一次还没结束，跳过'),
+    ok: run.added == null ? tr('成功') : tr('新增 {0} 条建议', [run.added]), failed: tr('失败'),
+    skipped: tr(({ space_archived: '空间已归档，跳过', space_deleted: '目标空间已删除，跳过' })[run.reason] || '上一次还没结束，跳过'),
     missed: tr('错过 {0} 次', [run.count]), disabled: run.reason === 'space_deleted' ? tr('所属空间已删除，已停用') : tr('已停用'),
   };
   const target = run.status === 'ok' && run.spaceId ? run.spaceId : schedule?.spaceId;
-  const summary = schedule ? actionText(schedule.action) : tr('已删除的定时任务');
+  const summary = schedule ? actionText(schedule.action, spaces) : tr('已删除的定时任务');
   return `<button type="button" class="schedule-run" data-space="${esc(target)}"${spaces.has(target) ? '' : ' disabled'}
     ${run.status === 'failed' ? `title="${esc(run.error)}"` : ''}>
     <i class="schedule-dot" data-status="${esc(run.status)}" aria-hidden="true"></i>
@@ -331,7 +350,7 @@ function renderSettings(el) {
     byId = new Map(schedules.map((s) => [s.id, s]));
     if (!schedules.length && !runs.length) { el.innerHTML = emptyHtml(tr('还没有定时任务')); return; }
     el.innerHTML = `${schedules.length ? `<section class="set-group"><div class="set-list schedule-card">
-      ${schedules.map((s) => scheduleRow(s, { owner: owners.get(s.spaceId)?.title ?? tr('已删除的空间'), disabled: !owners.has(s.spaceId) })).join('')}
+      ${schedules.map((s) => scheduleRow(s, owners, { owner: owners.get(s.spaceId)?.title ?? tr('已删除的空间'), disabled: !owners.has(s.spaceId) || owners.get(s.spaceId).archived })).join('')}
       </div></section>` : ''}
       ${runs.length ? `<section class="set-group"><h3 class="set-group-title">${esc(tr('运行记录'))}</h3>
         <div class="set-list schedule-card schedule-history">${runs.slice(0, 50).map((run) => runRow(run, byId.get(run.scheduleId), owners)).join('')}</div></section>` : ''}`;

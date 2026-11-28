@@ -24,7 +24,7 @@ function draw(v, focus) {
     ${recap.editedByUser ? '<small class="recap-edited">' + tr('已手动编辑') + '</small>' : ''}
     <span>${esc(meta.join(' · '))}</span></button>
     ${v.expanded ? `<div class="recap-body">${draft === null ? `<div class="md">${md(recap.text)}</div>
-      <button type="button" class="btn sm" data-recap="edit">${tr('编辑')}</button>` :
+      ${state.space.archived ? '' : `<button type="button" class="btn sm" data-recap="edit">${tr('编辑')}</button>`}` :
       `<textarea aria-label="${tr('前情提要')}" ${v.busy ? 'readonly' : ''}></textarea>
       ${v.conflict ? `<div class="recap-conflict" role="alert">${tr('前情提要已在后台更新，当前保存未生效。')}
         <button type="button" class="btn sm" data-recap="latest" ${v.busy ? 'disabled' : ''}>${tr('载入最新内容')}</button></div>` : ''}
@@ -101,6 +101,7 @@ export function syncRecapSlot(space) {
     view = { id: space.id, recap: normalizeContextResponse().recap, draft: null, expanded: false, request: 0 };
   }
   const v = view;
+  if (space.archived) v.draft = v.conflict = null;
   v.slot = slot;
   slot.onclick = ({ target }) => {
     const action = target.closest('[data-recap]')?.dataset.recap;

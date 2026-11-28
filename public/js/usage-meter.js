@@ -5,7 +5,6 @@ import { setMemberMeter } from './chat.js';
 import { formatCountCompact, normalizeContextResponse, statelessContextTip } from './context-memory-format.js';
 import { $, $$, api, clock, getLanguage, state, tr } from './util.js';
 
-const QUOTA_WARN = 80; // 额度用到这个百分比，标签变色
 const bar = $('#membersBar');
 let spaceId = null;
 let usage = {};        // memberId -> { latest, total, today }
@@ -43,7 +42,7 @@ export function meterFor(entry, now = Date.now(), contextMember = null, hasRecap
   }
   if (ratio === null) tip = [statelessContextTip(contextMember, hasRecap, tr), tip].filter(Boolean).join('\n');
   if (ratio === null && !tip) return null;
-  return { ratio, tip, warn: !!q && q.usedPct >= QUOTA_WARN };
+  return { ratio, tip, warn: !!q && q.usedPct >= state.app.quotaWarn };
 }
 
 function paint() {

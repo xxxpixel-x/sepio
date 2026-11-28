@@ -2,8 +2,9 @@
 import { closeStream, showWelcome } from './chat.js';
 import { refreshEnginesForDialog, showModal } from './engines.js';
 import { bindImportOptions, importOptionsHtml, openSessionPicker, readImportOptions, safeName, samePath, wan } from './imports.js';
-import { refreshSpaces, renderSpaceList } from './sidebar.js';
+import { refreshSpaces, renderSpaceList, setSpaceArchived } from './sidebar.js';
 import { list } from './slots.js';
+import { roleEditor, warnRoleOverlap } from './task-roles.js';
 import { chooseMembers, mountControls, permissions } from './library/member-tools.js';
 import { lib, report } from './library/shared.js';
 import { $, $$, ICON, api, appInfo, engineOf, esc, load, shownEngines, spaceAccessOptions, state, store, toast, tr } from './util.js';
@@ -52,6 +53,7 @@ export function memberEditor(container, members, onChange, { editing = false } =
   let installed = {};
   const refreshMounts = () => lib('extensions').then(tools => { installed = tools; mountControls(container,members,tools); }).catch(report);
   const render = () => {
+    for (const member of members) member.id ||= crypto.randomUUID();
     container.innerHTML = `<div class="member-rows">${members.map((m, i) => {
       const e = engineOf(m.engine) || {};
       const models = modelChoices(e);
@@ -161,35 +163,34 @@ export function accessChoices(selected, kind = 'chat', options) {
 }
 
 // 任务空间的执行选项：新建和任务空间设置共用
-const PLAN_CONFIRM = {
-  manual: { label: tr('等我确认'), desc: tr('协调者定好计划（包括中途改过的计划）后，等你点确认再开始') },
-  auto: { label: tr('自动开始执行'), desc: tr('计划定好直接开始，照样显示在计划条里，随时可以停') },
-};
 export function taskOptionsHtml(o = {}) {
-  const pc = o.planConfirm || 'manual';
-  return `<div class="field"><div class="label">${tr('计划确认方式')}</div><div class="choices row">${Object.entries(PLAN_CONFIRM).map(([k, v]) => `
-      <label class="choice"><input type="radio" name="planConfirm" value="${k}" ${k === pc ? 'checked' : ''}><span><b>${v.label}</b><div class="d">${v.desc}</div></span></label>`).join('')}</div></div>
+  const modes = [['auto', tr('全自动'), tr('自动确认计划、通过验证并合并')], ['key', tr('关键点停'), tr('确认计划和合并时等你')],
+    ['step', tr('每步都停'), tr('确认计划、审查子任务和合并时等你')]];
+  return `<div class="field"><div class="label">${tr('自动化档位')}</div><div class="choices">${modes.map(([k, label, desc]) => `
+      <label class="choice"><input type="radio" name="autonomy" value="${k}" ${k === (o.autonomy || 'key') ? 'checked' : ''}><span><b>${label}</b><div class="d">${desc}</div></span></label>`).join('')}</div></div>
+    <div class="field"><label>${tr('检查命令')}<textarea rows="3" data-opt="checks" placeholder="${tr('一行一条，按顺序运行')}">${esc((o.checks || []).join('\n'))}</textarea></label></div>
+    <div class="field"><div class="label">${tr('分工')}</div><div class="role-fields" data-role-fields></div></div>
     <div class="field opts-list">
-      <label class="check-row"><input type="checkbox" data-opt="discuss" ${o.discuss !== false ? 'checked' : ''}> ${tr('其他成员先审阅计划')}</label>
-      <label class="check-row"><input type="checkbox" data-opt="autoApprove" ${o.autoApprove ? 'checked' : ''}> ${tr('子任务做完自动通过')}</label>
+      <label class="check-row">${tr('最多修几次')} <input type="number" data-opt="maxFixes" min="0" step="1" required value="${esc(o.maxFixes ?? 3)}"></label>
       <label class="check-row">${tr('Git 项目最多同时做')} <input type="number" data-opt="maxParallel" min="1" max="6" value="${esc(o.maxParallel || 3)}"> ${tr('个子任务')}</label>
     </div>`;
 }
-export function readTaskOptions(root) {
+export function readTaskOptions(root, roles) {
   return {
-    planConfirm: $('input[name=planConfirm]:checked', root)?.value || 'manual',
-    discuss: $('[data-opt=discuss]', root).checked,
-    autoApprove: $('[data-opt=autoApprove]', root).checked,
+    autonomy: $('input[name=autonomy]:checked', root)?.value || 'key',
+    roles,
+    checks: $('[data-opt=checks]', root).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean),
+    maxFixes: $('[data-opt=maxFixes]', root).value,
     maxParallel: $('[data-opt=maxParallel]', root).value,
   };
 }
-const copyMembers = (list) => list.map(({ engine,source,name,model,effort,persona,roleId,roleCustomized,skills,mcp }) =>
-  ({ engine,source,name,model,effort,persona,roleId,roleCustomized,skills: [...(skills || [])],mcp: [...(mcp || [])] }));
+const copyMembers = (list) => list.map(({ id,engine,source,name,model,effort,persona,roleId,roleCustomized,skills,mcp }) =>
+  ({ id,engine,source,name,model,effort,persona,roleId,roleCustomized,skills: [...(skills || [])],mcp: [...(mcp || [])] }));
 
 /**
  * 新建空间。opts：
  *  kind          'chat' | 'task'，lockKind 为 true 时不能切换
- *  objective     任务目标（直接带过去的消息 / 再开一个类似的任务时为空）
+ *  objective     任务目标，可以预填从聊天空间转来的消息
  *  distill       { ids, memberId }：打开后让这个成员把选中的讨论整理成目标
  *  from          从哪个聊天空间转来 { id, title, workspacePath }：默认用同一个文件夹
  *  source        { spaceId, messages }：记在任务空间上，结束时可以把总结发回去
@@ -223,13 +224,17 @@ export async function openNewSpaceModal(opts = {}) {
         <label class="kind-opt"><input type="radio" name="kind" value="task" ${kind === 'task' ? 'checked' : ''}><span class="ko-icon">${ICON.task}</span><span><b>${tr('任务空间')}</b><span class="d">${tr('完成一个目标，输入框只发给协调者')}</span></span></label>
       </div>
       <div id="nsImport"></div>
+      ${opts.messageIds ? `<div class="field"><label for="nsTarget">${tr('目标任务空间')}</label><select id="nsTarget">
+        <option value="">${tr('新建任务空间')}</option></select></div>
+        <div class="field" id="nsDestination" hidden><label for="nsWhen">${tr('方案去向')}</label><select id="nsWhen">
+        <option value="backlog">${tr('加入待议清单')}</option><option value="next">${tr('作为下一轮的目标')}</option></select></div>` : ''}
       <div class="field" data-for="task"><label for="nsGoal">${tr('目标')}</label>
         <textarea id="nsGoal" rows="6" placeholder="${tr('要完成什么？例如：给这个项目加上导出 PDF 的功能')}">${esc(opts.objective || '')}</textarea>
         <div class="hint" id="nsGoalHint">${opts.source ? esc(tr('从聊天空间「{0}」选了 {1} 条消息', [opts.from?.title || '', opts.source.messages])) : ''}</div></div>
-      <div class="field"><label for="nsTitle">${tr('名字')}</label><input id="nsTitle" maxlength="60"></div>
+      <div id="nsSetup"><div class="field"><label for="nsTitle">${tr('名字')}</label><input id="nsTitle" maxlength="60"></div>
       <div class="field"><div class="lib-toolbar"><b>${tr('成员')}</b><button class="btn sm" type="button" data-act="team">${tr('选择团队')}</button></div><div id="nsMembers"></div></div>
       <div class="field" data-for="task"><label for="nsCoord">${tr('协调者')}</label><select id="nsCoord" class="w-auto"></select>
-        <div class="hint">${tr('拆分计划、分配子任务、处理你中途发来的消息、写总结')}</div></div>
+        </div>
       <div class="field"><div class="label">${tr('共享文件夹')}</div>
         <div class="choices">${sharedChoice}
           <label class="choice"><input type="radio" name="ws" value="managed" ${sharedChoice || opts.folder ? '' : 'checked'}><span><b>${tr('新建一个空文件夹')}</b><div class="d">${tr('适合写作和讨论')}</div></span></label>
@@ -242,7 +247,7 @@ export async function openNewSpaceModal(opts = {}) {
         <div data-for="task">${taskOptionsHtml(opts.task)}</div>
         <div class="field" data-for="chat"><label for="nsTurns">${tr('每次最多来回几次')}</label>
           <input id="nsTurns" type="number" min="1" max="30" value="6" class="w-num"></div>
-      </details>
+      </details></div>
     </div>
     <div class="modal-foot"><button class="btn" type="button" data-act="close">${tr('取消')}</button><button class="btn primary" type="button" data-act="create" id="nsCreate">${tr('创建')}</button></div>
   </div>`);
@@ -253,27 +258,41 @@ export async function openNewSpaceModal(opts = {}) {
     field.focus();
     toast(message, 'error');
   };
+  let assignment;
   const renderCoord = () => {
     coordIndex = Math.min(coordIndex, members.length - 1);
     $('#nsCoord', dlg).innerHTML = members.map((m, i) => `<option value="${i}" ${i === coordIndex ? 'selected' : ''}>${esc(m.name || tr('成员 {0}', [i + 1]))}</option>`).join('');
+    assignment?.draw();
   };
   const applyKind = () => {
     const selected = $('input[name=access]:checked', dlg)?.value || initialAccess;
     $('#nsAccess', dlg).innerHTML = accessChoices(selected, kind);
     for (const el of $$('[data-for]', dlg)) el.hidden = el.dataset.for !== kind;
-    $('#nsHead', dlg).textContent = opts.lockKind ? tr('转到新的任务空间') : tr('新建空间');
+    $('#nsHead', dlg).textContent = opts.messageIds ? tr('转到任务空间') : opts.lockKind ? tr('转到新的任务空间') : tr('新建空间');
     $('#nsFromChat', dlg).hidden = kind !== 'chat';
     $('#nsCreate', dlg).textContent = kind === 'task' ? tr('创建并开始规划') : tr('创建');
     $('#nsTitle', dlg).placeholder = kind === 'task' ? tr('留空就用目标的第一句') : tr('例如：毕业论文第三章');
     if (kind === 'task' && imp) { imp = null; $('#nsImport', dlg).innerHTML = ''; }
   };
   const redraw = memberEditor($('#nsMembers', dlg), members, renderCoord);
+  assignment = roleEditor($('[data-role-fields]', dlg), members, opts.task, () => members[coordIndex]?.id);
   const loadTeam = async id => {
     const team = await chooseMembers(true,[],id);
     if (team) { members.splice(0,members.length,...team.members); coordIndex = team.coordinatorIndex; redraw(); }
   };
   renderCoord();
   applyKind();
+  const target = opts.messageIds && $('#nsTarget', dlg);
+  if (target) {
+    api('/api/spaces?kind=task&archived=false').then(spaces => {
+      for (const sp of spaces) target.add(new Option(sp.title, sp.id));
+    }).catch(e => toast(e.message, 'error'));
+    target.onchange = () => {
+      $('#nsSetup', dlg).hidden = !!target.value;
+      $('#nsDestination', dlg).hidden = !target.value;
+      $('#nsCreate', dlg).textContent = tr(target.value ? '转到任务空间' : '创建并开始规划');
+    };
+  }
   ($(kind === 'task' ? '#nsGoal' : '#nsTitle', dlg)).focus();
   if (opts.distill) {
     // 让一个成员整理：先占住目标框，整理好了填进去，你再改
@@ -283,7 +302,7 @@ export async function openNewSpaceModal(opts = {}) {
     goal.placeholder = tr('{0} 正在把选中的讨论整理成方案…', [who]);
     api(`/api/spaces/${opts.from.id}/distill`, { method: 'POST', body: opts.distill }).then((r) => {
       goal.value = r.text;
-      $('#nsGoalHint', dlg).textContent = tr('{0} 从「{1}」选中的 {2} 条消息整理的，看过、改过再创建', [r.by, opts.from.title, opts.source.messages]);
+      $('#nsGoalHint', dlg).textContent = tr('{0} 整理了「{1}」中的 {2} 条消息，可编辑后确认', [r.by, opts.from.title, opts.source.messages]);
     }).catch((e) => {
       toast(tr('没整理成：{0}', [e.message]), 'error');
       goal.placeholder = tr('没整理成，可以自己写目标');
@@ -291,7 +310,7 @@ export async function openNewSpaceModal(opts = {}) {
   }
   dlg.addEventListener('change', (ev) => {
     if (ev.target.name === 'kind') { kind = ev.target.value; applyKind(); }
-    if (ev.target.id === 'nsCoord') coordIndex = +ev.target.value;
+    if (ev.target.id === 'nsCoord') { coordIndex = +ev.target.value; assignment.draw(); }
   });
   dlg.addEventListener('click', async (ev) => {
     const b = ev.target.closest('[data-act]');
@@ -325,6 +344,20 @@ export async function openNewSpaceModal(opts = {}) {
     }
     if (b.dataset.act === 'drop-import') { imp = null; $('#nsImport', dlg).innerHTML = ''; }
     if (b.dataset.act === 'create') {
+      if (target?.value) {
+        const text = $('#nsGoal', dlg).value.trim();
+        if (!text) return fieldError('#nsGoal', tr('先写下目标'));
+        b.disabled = true;
+        const spaceId = target.value;
+        try {
+          const item = await api(`/api/spaces/${opts.from.id}/transfer`, { method: 'POST',
+            body: { spaceId, text, when: $('#nsWhen', dlg).value, messageIds: opts.messageIds } });
+          if (item.status === 'dropped' || item.type === 'rejected') toast(tr('已记为不做'));
+          dlg.close();
+          location.hash = `#/space/${spaceId}`;
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+        return;
+      }
       const wsType = $('input[name=ws]:checked', dlg).value;
       const workspace = wsType === 'shared' ? { type: 'folder', path: opts.from.workspacePath } : { type: wsType, path: $('#nsFolder', dlg).value };
       const body = {
@@ -339,7 +372,7 @@ export async function openNewSpaceModal(opts = {}) {
         body.objective = $('#nsGoal', dlg).value;
         if (!body.objective.trim()) return fieldError('#nsGoal', tr('先写下目标'));
         body.coordinatorIndex = coordIndex;
-        Object.assign(body, readTaskOptions(dlg));
+        Object.assign(body, readTaskOptions(dlg, assignment.roles));
         if (opts.source) body.source = opts.source;
       } else {
         body.maxTurns = $('#nsTurns', dlg).value;
@@ -359,6 +392,7 @@ export async function openNewSpaceModal(opts = {}) {
       try {
         if (!await permissions(body)) { b.disabled = false; return; }
         const sp = await api('/api/spaces', { method: 'POST', body });
+        warnRoleOverlap(body.roles, members);
         store('lastAccess', body.access); // 下次新建默认用这一档
         if (sp.importError) toast(tr('空间建好了，但对话没导入：{0}', [sp.importError]), 'error');
         dlg.close();
@@ -371,22 +405,6 @@ export async function openNewSpaceModal(opts = {}) {
   if (opts.teamId) await loadTeam(opts.teamId);
 }
 
-/** 结束了的任务空间：再开一个类似的任务。成员和设置照搬，目标重新写。 */
-export function openSimilarTask(sp) {
-  const r = sp.run || {};
-  openNewSpaceModal({
-    kind: 'task',
-    lockKind: true,
-    members: sp.members,
-    coordinatorName: sp.members.find((m) => m.id === r.coordinatorId)?.name,
-    task: { planConfirm: r.planConfirm, discuss: r.discuss, autoApprove: r.autoApprove, maxParallel: r.maxParallel },
-    access: sp.access,
-    folder: sp.workspace.type === 'folder' ? sp.workspacePath : '',
-    from: sp.source ? { id: sp.source.spaceId, title: sp.source.title, workspacePath: sp.workspacePath } : null,
-    source: sp.source ? { spaceId: sp.source.spaceId, messages: 0 } : null,
-  });
-}
-
 export async function openSpaceSettings() {
   const sp = state.space;
   if (!sp) return;
@@ -396,6 +414,7 @@ export async function openSpaceSettings() {
   const ctx = {
     space: sp,
     members: sp.members.map((m) => ({ ...m })),
+    membersChanged: new EventTarget(),
     onSave(fn) { collectors.push(fn); },
   };
   const tabs = list('spaceTabs', ctx);
@@ -412,7 +431,8 @@ export async function openSpaceSettings() {
       ${tabs.map((tab, i) => `<div class="tab-panel" data-stab-panel="${esc(tab.id)}" role="tabpanel" id="ssPanel-${i}"
         aria-label="${esc(tab.label)}" ${tab === active ? '' : 'hidden'}></div>`).join('')}
     </div>
-    <div class="modal-foot"><button class="btn danger" type="button" data-act="delete">${tr('删除这个空间')}</button><span class="grow"></span>
+    <div class="modal-foot"><button class="btn danger" type="button" data-act="delete">${tr('删除这个空间')}</button>
+      ${sp.kind === 'task' ? `<button class="btn" type="button" data-act="archive">${tr('归档空间')}</button>` : ''}<span class="grow"></span>
       <button class="btn" type="button" data-act="close">${tr('取消')}</button><button class="btn primary" type="button" data-act="save">${tr('保存')}</button></div>
   </div>`);
   const panels = $$('[data-stab-panel]', dlg);
@@ -451,6 +471,8 @@ export async function openSpaceSettings() {
   }
   $('.modal-foot [data-act=delete]', dlg).addEventListener('click', () => openDeleteSpaceModal(sp));
   const save = $('.modal-foot [data-act=save]', dlg);
+  const archive = $('[data-act=archive]', dlg);
+  if (archive) archive.onclick = () => { dlg.close(); setSpaceArchived(sp.id, true); };
   save.addEventListener('click', async () => {
     save.disabled = true;
     try {
@@ -458,6 +480,7 @@ export async function openSpaceSettings() {
       for (const collect of collectors) collect(body);
       if (body.access && !await permissions(body,sp.members)) { save.disabled = false; return; }
       await api(`/api/spaces/${sp.id}`, { method: 'PATCH', body });
+      warnRoleOverlap(body.task?.roles, ctx.members);
       dlg.close();
       refreshSpaces();
     } catch (e) { toast(e.message, 'error'); save.disabled = false; }

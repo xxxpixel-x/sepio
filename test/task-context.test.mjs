@@ -129,7 +129,7 @@ test('auto planning records decisions before dispatch, workers and coordinators 
     }
     return { text: 'Built index.\n结果：完成' };
   };
-  const created = await call('/api/spaces', 'POST', { kind: 'task', objective: 'Build search', members, clarify: true, planConfirm: 'auto', discuss: false, autoApprove: true });
+  const created = await call('/api/spaces', 'POST', { kind: 'task', objective: 'Build search', members, clarify: true, autonomy: 'auto', discuss: false });
   assert.equal(created.status, 201);
   const url = '/api/spaces/' + created.data.id;
   await until(async () => (await call(url)).data.run.status, (s) => s === 'clarifying');

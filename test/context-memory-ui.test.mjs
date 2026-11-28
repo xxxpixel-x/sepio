@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { registerHooks } from 'node:module';
+import { QUOTA_WARN } from '../src/usage.mjs';
 import { en, t } from '../public/i18n.js';
 import { AUTO_HANDOFF_PRESETS, MEMORY_FILTERS, MEMORY_FILTER_LABELS, MEMORY_TYPE_LABELS, computeBreakdownRows,
   countMemoryFilters, filterMemoryEntries, formatActionSummary, formatCountCompact, formatHandoffReason,
@@ -131,7 +132,7 @@ for (const lang of ['zh', 'en']) {
   test(lang + ' · handoff availability obeys closed, speaking, and session capability in priority order', () => {
     const member = { mode: 'session', canHandoff: true };
     for (const [ctx, flags, reason] of [
-      [null, { spaceClosed: true, speaking: true }, '这个任务已经结束，无法重开会话'],
+    [null, { archived: true, speaking: true }, '空间已归档'],
       [member, { speaking: true }, '正在发言，说完后才能重开会话'],
       [{ running: true, canHandoff: false }, {}, '正在发言，说完后才能重开会话'],
       [null, {}, '当前成员不保持长会话，每轮已自动重新组装上下文'],
@@ -205,7 +206,7 @@ test('recap editor keeps its base version, handles both conflict responses, and 
   let putStatus = 409, includeLatest = true, getStatus = 200, reads = 0, nextRead;
   const puts = [];
   testCase.mock.method(globalThis, 'fetch', async (url, opts) => {
-    if (url === '/api/app') return Response.json({ language: 'en' });
+    if (url === '/api/app') return Response.json({ language: 'en', quotaWarn: QUOTA_WARN });
     if (url.endsWith('/context')) {
       reads++;
       if (nextRead) { const pending = nextRead; nextRead = null; return pending; }
@@ -315,7 +316,7 @@ test('usage rings, quota and stateless tips tolerate independent context and usa
   let barChanged, usageStatus = 200, contextStatus = 404;
   globalThis.MutationObserver = class { constructor(callback) { barChanged = callback; } observe() {} };
   testCase.mock.method(globalThis, 'fetch', async (url) => {
-    if (url === '/api/app') return Response.json({ language: 'en' });
+    if (url === '/api/app') return Response.json({ language: 'en', quotaWarn: QUOTA_WARN });
     if (url.endsWith('/usage')) return Response.json({ members: { m: { latest: { contextUsed: 1, contextWindow: 4 } } } }, { status: usageStatus });
     assert.ok(url.endsWith('/context'));
     return Response.json({ recap: { uptoSeq: 9 }, members: { m: { mode: 'stateless', breakdown } } }, { status: contextStatus });
@@ -374,7 +375,7 @@ test('settings preserve sorted custom thresholds and roll back failed or unsuppo
   let status = 200, supported = true;
   const writes = [];
   testCase.mock.method(globalThis, 'fetch', async (url, opts) => {
-    if (url === '/api/app') return Response.json({ language: 'en' });
+    if (url === '/api/app') return Response.json({ language: 'en', quotaWarn: QUOTA_WARN });
     assert.equal(url, '/api/settings');
     if (opts.method === 'GET') return Response.json({ autoHandoffPct: 55, language: 'en' });
     assert.equal(opts.method, 'PUT');

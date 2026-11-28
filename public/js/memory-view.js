@@ -12,7 +12,7 @@ const tags = (items) => Array.isArray(items) ? items.filter(Boolean) : [];
 const metaRow = (label, contents) => contents ? `<div class="mem-meta"><span>${esc(label)}</span><div>${contents}</div></div>` : '';
 
 function actionBarHtml(e, editing) {
-  if ((e.status ?? 'active') !== 'active' || state.space?.run?.closed) return '';
+  if ((e.status ?? 'active') !== 'active' || state.space?.archived) return '';
   const btns = [];
   if (e.type === 'disagreement' || e.type === 'proposal') {
     btns.push(`<button type="button" class="btn sm primary" data-mem-action="accept" data-id="${esc(e.id)}">${tr('采纳')}</button>`);
@@ -97,6 +97,8 @@ function reveal(el, cls) {
 export function revealMemorySource(seq) {
   const msg = $(`#messages [data-seq="${CSS.escape(String(seq))}"]`);
   if (!msg) { toast(tr('这条消息不在当前视图中')); return; }
+  const history = msg.closest('details[data-history-round]');
+  if (history) history.open = true;
   if (matchMedia('(max-width: 760px)').matches) toggleRightbar(false);
   msg.tabIndex = -1;
   reveal(msg, 'msg-flash');
@@ -167,7 +169,7 @@ function updateStats(pane) {
     ${writerLabel ? pill(tr('由 {0} 整理', [writerLabel])) : ''}${data?.organizing ? pill(tr('整理中…'), 'organizing') : ''}
     ${data?.organizerError ? `<p class="mem-warn">${esc(data.organizerError)}</p>` : ''}`;
   const orgBtn = $('[data-memory-organize]', pane.root);
-  if (orgBtn) orgBtn.disabled = !!data?.organizing || !!state.space?.run?.closed;
+  if (orgBtn) orgBtn.disabled = !!data?.organizing || !!state.space?.archived;
 }
 
 async function refresh() {

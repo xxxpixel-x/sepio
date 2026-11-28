@@ -85,10 +85,11 @@ $('#selectBar').addEventListener('click', (e) => {
     lockKind: true,
     from: { id: sp.id, title: sp.title, workspacePath: sp.workspacePath },
     source: { spaceId: sp.id, messages: list.length },
+    messageIds: list.map(m => m.id),
     members: sp.members,
   };
   if (b.dataset.sb === 'raw') openNewSpaceModal({ ...base, objective: rawText(list) });
-  else openNewSpaceModal({ ...base, distill: { ids: list.map((m) => m.id), memberId: $('[data-sb-member]').value } });
+  else openNewSpaceModal({ ...base, distill: { ids: base.messageIds, memberId: $('[data-sb-member]').value } });
   stopPicking();
 });
 

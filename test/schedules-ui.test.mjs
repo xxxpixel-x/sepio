@@ -22,9 +22,8 @@ test('照界面的模板格式建任务空间：协调者和文件夹都照搬',
     coordinatorId: chat.members[1].id,
     workspace: { type: 'folder', path: chat.workspacePath },
     access: chat.access,
-    planConfirm: 'manual',
+    autonomy: 'step', checks: [], maxFixes: 2,
     reviewPlan: false,
-    autoApprove: false,
     maxParallel: 3,
   };
   const created = await api('/api/schedules', 'POST', {
@@ -37,11 +36,13 @@ test('照界面的模板格式建任务空间：协调者和文件夹都照搬',
   assert.equal(space.scheduleId, created.body.id);
   assert.equal(space.workspacePath, chat.workspacePath);
   assert.equal(space.run.coordinatorId, chat.members[1].id);
+  assert.equal(space.run.autonomy, 'step');
+  assert.equal(space.run.maxFixes, 2);
   assert.deepEqual(space.members.map((m) => m.name), ['Alice', 'Bob']);
-  // 修改时只改目标和计划确认方式，其余照旧
-  const patched = await api(`/api/schedules/${created.body.id}`, 'PATCH', { action: { type: 'task', template: { ...template, goal: '换个目标', planConfirm: 'auto' } } });
+  // 修改时只改目标和自动化档位，其余照旧
+  const patched = await api(`/api/schedules/${created.body.id}`, 'PATCH', { action: { type: 'task', template: { ...template, goal: '换个目标', autonomy: 'auto' } } });
   assert.equal(patched.status, 200);
   assert.equal(patched.body.action.template.coordinatorId, chat.members[1].id);
-  assert.equal(patched.body.action.template.planConfirm, 'auto');
+  assert.equal(patched.body.action.template.autonomy, 'auto');
   await api(`/api/schedules/${created.body.id}`, 'DELETE');
 });

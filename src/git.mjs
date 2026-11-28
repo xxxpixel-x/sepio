@@ -75,10 +75,17 @@ export async function addWorktree(repo, wtPath, branch, base) {
   await git(['worktree', 'add', '--no-track', '-b', branch, wtPath, base], { cwd: repo });
 }
 
-export async function removeWorktree(repo, wtPath, branch) {
-  if (wtPath && fs.existsSync(wtPath)) await git(['worktree', 'remove', '--force', wtPath], { cwd: repo, allowFail: true });
-  await git(['worktree', 'prune'], { cwd: repo, allowFail: true });
-  if (branch) await git(['branch', '-D', branch], { cwd: repo, allowFail: true });
+export async function removeWorktree(repo, wtPath, branch, { keepCheckedOut = false } = {}) {
+  // 旧版保留集成分支时可能只删了目录，Git 仍登记着这个 worktree。
+  const removed = await git(['worktree', 'remove', '--force', wtPath], { cwd: repo, allowFail: true });
+  if (!removed.ok && fs.existsSync(wtPath)) throw new Error(removed.stderr.trim() || tr('无法移除 Git 副本'));
+  if (branch && (await git(['show-ref', '--verify', '--quiet', 'refs/heads/' + branch], { cwd: repo, allowFail: true })).ok) {
+    if (keepCheckedOut) {
+      const { stdout } = await git(['worktree', 'list', '--porcelain'], { cwd: repo });
+      if (stdout.split(/\r?\n/).includes('branch refs/heads/' + branch)) return;
+    }
+    await git(['branch', '-D', '--', branch], { cwd: repo });
+  }
 }
 
 /** 把副本里的所有改动提交成一个提交；没有改动返回 null。 */

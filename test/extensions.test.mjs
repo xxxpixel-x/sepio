@@ -136,9 +136,12 @@ test('managed MCP credentials follow only the same transport and service', t => 
     const same = mgr.updateMcp(id, { name: 'New name', url: 'https://HOST.TEST:443/next?version=2', mode: 'readonly' });
     assert.deepEqual(Object.keys(same.headers), ['Authorization']);
     assert.deepEqual(Object.keys(same.env), ['TOKEN', 'OPTION']);
+    assert.deepEqual(mgr.resolveForMember({ mcp: [id] }).mcp[id].headers, credentials.headers);
+    assert.deepEqual(same.secretKeys.toSorted(), ['Authorization', 'TOKEN']);
     mgr.updateMcp(id, { url, headers: { New: 'replacement' } });
     const loaded = createExtensionsManager(opts);
     assert.deepEqual(loaded.listMcp().find(s => s.id === id).env, {});
+    assert.deepEqual(loaded.listMcp().find(s => s.id === id).secretKeys, ['New']);
     assert.deepEqual(loaded.resolveForMember({ mcp: [id] }).mcp[id].headers, { New: 'replacement' });
   }
   mgr.installMcp({ id: 'local-tool', command: 'first', ...credentials });
@@ -150,6 +153,46 @@ test('managed MCP credentials follow only the same transport and service', t => 
   const stdio = mgr.updateMcp('local-tool', { transport: 'stdio', command: 'second' });
   assert.deepEqual(stdio.headers, {});
   assert.deepEqual(stdio.env, {});
+});
+
+test('managed stdio credentials are bound to the command and each argument', t => {
+  const opts = libraryFixture(t, hooks), mgr = createExtensionsManager(opts);
+  const id = 'fixture-launcher', args = ['-y', 'fixture-first'];
+  const input = { id, command: 'npx', args, env: { CUSTOM: 'fictional secret', OPTION: 'on' },
+    secretKeys: ['CUSTOM'], headers: { 'X-Fixture': 'fictional header' } };
+  mgr.installMcp(input);
+  const runtime = () => createExtensionsManager(opts).resolveForMember({ mcp: [id] }, { access: 'run' }).mcp[id];
+  const same = mgr.updateMcp(id, { name: 'Renamed', description: 'New description', command: 'npx', args: [...args] });
+  assert.deepEqual(same.secretKeys.toSorted(), ['CUSTOM', 'X-Fixture']);
+  assert.deepEqual(runtime().env, input.env);
+  for (const replacement of [['-y', 'fixture-second'], ['fixture-second', '-y'], ['fixture-second,-y']]) {
+    const switched = mgr.updateMcp(id, { args: replacement, headers: { 'X-Fixture': '' } });
+    assert.deepEqual(switched.secretKeys, []);
+    assert.deepEqual(switched.env, {});
+    assert.deepEqual(switched.headers, {});
+    assert.deepEqual(runtime(), { command: 'npx', args: replacement, env: {} });
+    mgr.updateMcp(id, { env: input.env, secretKeys: input.secretKeys, headers: input.headers });
+  }
+});
+
+test('changing a launcher argument requires fresh values for catalog and custom required keys', t => {
+  const opts = libraryFixture(t, hooks);
+  const installed = createExtensionsManager(opts);
+  for (const [id, key] of [['github', 'GITHUB_PERSONAL_ACCESS_TOKEN'], ['registry-fixture', 'SERVICE']]) {
+    const custom = id === 'github' ? {} : { envKeys: [{ key, required: true, secret: true }] };
+    installed.installMcp({ id, command: 'npx', args: ['-y', 'fixture-old'], ...custom,
+      env: { [key]: 'fictional-old', OTHER: 'fictional-other' }, secretKeys: ['OTHER'] });
+    const mgr = createExtensionsManager(opts);
+    const runtime = () => mgr.resolveForMember({ mcp: [id] }, { access: 'run' }).mcp[id];
+    const next = { args: ['-y', 'fixture-new'] };
+    assert.throws(() => mgr.updateMcp(id, next), e => e.message.includes(key) && /Enter|请填写/.test(e.message));
+    assert.deepEqual(runtime().args, ['-y', 'fixture-old']);
+    assert.equal(runtime().env[key], 'fictional-old');
+    const replaced = mgr.updateMcp(id, { ...next, env: { [key]: 'fictional-new' } });
+    assert.deepEqual(replaced.secretKeys, [key]);
+    assert.ok(replaced.env[key].hasSecret);
+    assert.deepEqual(runtime(), { command: 'npx', args: next.args, env: { [key]: 'fictional-new' } });
+  }
 });
 
 test('marketplace caches a valid refresh, falls back on invalid or offline responses, and searches registry formats', async t => {

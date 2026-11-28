@@ -3,7 +3,8 @@ import { $, $$, api, diffHtml, esc, load, state, store, toast, tr } from './util
 import { formatNotes, lineLabel, lineNumber, locateNotes, notesByMember, quoteLine } from './notes-format.js';
 
 export const spaceNotes = (id) => load(`rt:notes:${id}`) || [];
-export const taskNotes = (id, ref) => spaceNotes(id).filter((n) => n.kind === 'task' && n.ref === ref);
+const inRound = (note, roundId) => !roundId || (note.roundId || state.space?.runs?.[0]?.id) === roundId;
+export const taskNotes = (id, ref) => spaceNotes(id).filter(n => n.kind === 'task' && n.ref === ref && inRound(n, state.space?.run?.id));
 const sending = new Set();
 
 function saveNotes(id, notes) {
@@ -21,11 +22,11 @@ export function checkNoteLength(text) {
 let visibleDiff = null;
 export function trackNoteView(space, view) {
   const kind = view?.type === 'taskdiff' ? 'task' : view?.type === 'change' ? 'change' : null;
-  const next = space && kind ? { space: space.id, kind, ref: view.taskId ?? view.id, path: view.path } : null;
+  const next = space && kind ? { space: space.id, kind, roundId: view.roundId, ref: view.taskId ?? view.id, path: view.path } : null;
   const prev = visibleDiff;
-  if (prev && (!next || prev.space !== next.space || prev.kind !== next.kind || prev.ref !== next.ref || prev.path !== next.path)) {
+  if (prev && (!next || prev.space !== next.space || prev.roundId !== next.roundId || prev.kind !== next.kind || prev.ref !== next.ref || prev.path !== next.path)) {
     const notes = spaceNotes(prev.space);
-    if (notes.some((n) => n.kind === prev.kind && n.ref === prev.ref && n.path === prev.path)) toast(tr('有 {0} 条批注还没发', [notes.length]));
+    if (notes.some((n) => n.kind === prev.kind && n.ref === prev.ref && n.path === prev.path && inRound(n, prev.roundId))) toast(tr('有 {0} 条批注还没发', [notes.length]));
   }
   visibleDiff = next;
 }
@@ -66,7 +67,11 @@ export async function sendChatNotes(space, refresh) {
 }
 
 export function renderNoteDiff(root, view, to, refresh) {
-  if (!to) {
+  if (view.sensitive) {
+    root.innerHTML = `<div class="hint panel-note">${tr('密钥文件不记录内容')}</div>`;
+    return;
+  }
+  if (!to || state.space.archived) {
     delete view.noteDraft;
     root.innerHTML = diffHtml(view.before, view.after);
     return;
@@ -75,7 +80,7 @@ export function renderNoteDiff(root, view, to, refresh) {
   const kind = view.type === 'change' ? 'change' : 'task';
   const ref = view.taskId ?? view.id;
   const path = view.path;
-  const notes = spaceNotes(spaceId).filter((n) => n.kind === kind && n.ref === ref && n.path === path);
+  const notes = spaceNotes(spaceId).filter((n) => n.kind === kind && n.ref === ref && n.path === path && inRound(n, view.roundId));
   let lines;
   root.innerHTML = diffHtml(view.before, view.after, {
     annotations(rows) { lines = rows; return locateNotes(rows, notes); },
@@ -107,7 +112,7 @@ export function renderNoteDiff(root, view, to, refresh) {
       if (!text) return;
       const from = { start: lineNumber(lines[start]), end: lineNumber(lines[end]) };
       const quote = lines.slice(start, end + 1).map(quoteLine).join('\n');
-      const note = { id: crypto.randomUUID(), kind, ref, path, to, from, quote, text, ts: Date.now() };
+      const note = { id: crypto.randomUUID(), kind, ref, ...(view.roundId && { roundId: view.roundId }), path, to, from, quote, text, ts: Date.now() };
       try { saveNotes(spaceId, [...spaceNotes(spaceId), note]); } catch (err) { toast(err.message, 'error'); return; }
       delete view.noteDraft;
       redraw();

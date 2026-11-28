@@ -69,7 +69,12 @@ export function spawnSmart(cmd, args, opts = {}) {
 export function killTree(child) {
   if (!child || child.exitCode !== null || !child.pid) return;
   if (isWin) {
-    execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {
+      // 受限的 Windows 环境可能拒绝 taskkill 查询进程树。仍可通过已持有的句柄结束直接子进程。
+      if (error && child.exitCode === null && child.signalCode == null) {
+        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+      }
+    });
   } else {
     try { child.kill('SIGTERM'); } catch { /* 已退出 */ }
   }

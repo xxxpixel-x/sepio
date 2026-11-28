@@ -61,6 +61,13 @@ function checkedAction(action) {
     if (!text || [...text].length > 8000) throw new Error(tr('定时消息需要 1 到 8000 字'));
     return { type: 'message', text };
   }
+  if (action?.type === 'propose') {
+    const { spaceId, memberId, max = 5 } = action;
+    if (typeof spaceId !== 'string' || !spaceId.trim()) throw new Error(tr('请选择目标任务空间'));
+    if (memberId != null && (typeof memberId !== 'string' || !memberId.trim())) throw new Error(tr('没有这个成员'));
+    if (!Number.isInteger(max) || max < 1 || max > 5) throw new Error(tr('每次建议数应为 1 到 5'));
+    return { type: 'propose', spaceId, ...(memberId && { memberId }), max };
+  }
   if (action?.type === 'task') {
     const { template } = action;
     if (!template || ![Object.prototype, null].includes(Object.getPrototypeOf(template))) {
@@ -157,8 +164,18 @@ export function createScheduler({ file, now = Date.now, setTimer = setTimeout, c
     onChange?.();
   }
 
+  function unavailable(schedule) {
+    if (schedule.action.type === 'propose') {
+      const target = schedule.action.spaceId;
+      if (actions.isDeleted?.(target)) return 'space_deleted';
+      if (actions.isArchived?.(target)) return 'space_archived';
+    }
+    return actions.isArchived?.(schedule.spaceId) ? 'space_archived' : null;
+  }
+
   function copy(schedule) {
-    return { ...structuredClone(schedule), running: running.has(schedule.id) };
+    const reason = unavailable(schedule);
+    return { ...structuredClone(schedule), running: running.has(schedule.id), ...(reason && { unavailableReason: reason }) };
   }
 
   function find(id) {
@@ -196,11 +213,17 @@ export function createScheduler({ file, now = Date.now, setTimer = setTimeout, c
     let result;
     try {
       let spaceId = schedule.spaceId;
-      if (action.type === 'task') spaceId = await actions.createTaskSpace(action.template, schedule);
-      else await actions.postMessage(spaceId, action.text, schedule);
-      result = { status: 'ok', spaceId };
+      if (action.type === 'propose') {
+        const added = await actions.propose(action.spaceId, { memberId: action.memberId, max: action.max });
+        result = { status: 'ok', spaceId: action.spaceId, added };
+      } else {
+        if (action.type === 'task') spaceId = await actions.createTaskSpace(action.template, schedule);
+        else await actions.postMessage(spaceId, action.text, schedule);
+        result = { status: 'ok', spaceId };
+      }
     } catch (error) {
-      result = { status: 'failed', error: error?.message ?? String(error) };
+      const reason = action.type === 'propose' && unavailable(schedule);
+      result = reason ? { status: 'skipped', reason } : { status: 'failed', error: error?.message ?? String(error) };
     } finally {
       running.delete(id);
     }
@@ -243,7 +266,9 @@ export function createScheduler({ file, now = Date.now, setTimer = setTimeout, c
         schedule.updatedAt = now();
         if (due) {
           schedule.lastRunAt = last;
-          if (busy) record(schedule.id, last, { status: 'skipped', reason: 'busy' });
+          const reason = unavailable(schedule) || (busy && 'busy');
+          if (reason === 'space_deleted') { schedule.enabled = false; schedule.nextAt = null; }
+          if (reason) record(schedule.id, last, { status: 'skipped', reason });
           else void perform(copy(schedule), last);
         }
         changed();

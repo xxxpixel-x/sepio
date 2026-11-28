@@ -37,7 +37,7 @@ function injectedHtml(cache, ids) {
 }
 
 function handoffHtml(cache, member, ctx, speaking) {
-  const { disabled, reason } = handoffButtonState(ctx, { speaking, spaceClosed: !!state.space.run?.closed }, tr);
+  const { disabled, reason } = handoffButtonState(ctx, { speaking, archived: state.space.archived }, tr);
   const pending = cache.pending.has(member.id);
   const history = [...(ctx?.handoffs || [])].sort((a, b) => b.at - a.at);
   return `<section class="ctx-card"><button type="button" class="btn sm" data-handoff="${esc(member.id)}"
@@ -106,7 +106,7 @@ async function handoff(memberId) {
   const member = state.space.members.find((m) => m.id === memberId);
   const ctx = cache.context?.members[memberId];
   if (!member || cache.pending.has(memberId) || handoffButtonState(ctx, {
-    speaking: memberId === speakingMember(state.space), spaceClosed: !!state.space.run?.closed,
+    speaking: memberId === speakingMember(state.space), archived: state.space.archived,
   }, tr).disabled) return;
   cache.pending.add(memberId);
   paint();

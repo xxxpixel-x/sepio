@@ -4,7 +4,7 @@ import { t as tr } from './i18n.mjs';
 export const ACCESS_RANK = Object.freeze({ read: 0, edit: 1, run: 2, full: 3 });
 export const isAccessLevel = (value) => typeof value === 'string' && Object.hasOwn(ACCESS_RANK, value);
 
-const READ_ONLY_ROLES = new Set(['coordinator', 'organizer', 'distill', 'handoff', 'import']);
+const READ_ONLY_ROLES = new Set(['coordinator', 'organizer', 'distill', 'handoff', 'import', 'propose']);
 
 export function assertTaskSpaceAccess(access) {
   if (access === 'read') {
