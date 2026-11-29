@@ -210,7 +210,7 @@ test('HTTP settings switch the next queued prompt without restarting the server'
 test('browser system locale and explicit overrides use the same server language', async (t) => {
   const server = await startServer({ port: 0, dataDir: tempDir(t), mock: true });
   t.after(() => server.close());
-  const app = (locales) => apiRequest(server, '/api/app', 'GET', undefined, { 'X-Agenda-Languages': locales }).then((r) => r.json());
+  const app = (locales) => apiRequest(server, '/api/app', 'GET', undefined, { 'X-Sepio-Languages': locales }).then((r) => r.json());
   assert.equal((await app('')).resolvedLanguage, 'en');
   assert.equal((await app('zh-CN,en-US')).resolvedLanguage, 'zh');
   assert.equal((await app('ja,zh-TW')).resolvedLanguage, 'en');

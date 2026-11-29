@@ -1,6 +1,6 @@
 {
   "version": "1",
-  "catalogUrl": "https://raw.githubusercontent.com/xxxpixel-x/ai-agenda/main/src/catalog/marketplace.json",
+  "catalogUrl": "https://raw.githubusercontent.com/xxxpixel-x/sepio/main/src/catalog/marketplace.json",
   "skills": [
     {
       "id": "frontend-design",
@@ -9,8 +9,8 @@
         "zh": "交付可访问、响应迅速的用户界面。",
         "en": "Build accessible interfaces that respond to user actions."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
-      "repo": "xxxpixel-x/ai-agenda",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
+      "repo": "xxxpixel-x/sepio",
       "installType": "template",
       "supportedEngines": [
         "claude-code",
@@ -26,8 +26,8 @@
         "zh": "设计可靠的数据模型与服务接口。",
         "en": "Design durable data models and reliable service contracts."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
-      "repo": "xxxpixel-x/ai-agenda",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
+      "repo": "xxxpixel-x/sepio",
       "installType": "template",
       "supportedEngines": [
         "claude-code",
@@ -43,8 +43,8 @@
         "zh": "用可复现的测试验证关键用户流程。",
         "en": "Verify critical user journeys with reproducible tests."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
-      "repo": "xxxpixel-x/ai-agenda",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
+      "repo": "xxxpixel-x/sepio",
       "installType": "template",
       "supportedEngines": [
         "claude-code",
@@ -60,8 +60,8 @@
         "zh": "把用户目标转化为可验收的需求。",
         "en": "Turn user goals into verifiable requirements."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
-      "repo": "xxxpixel-x/ai-agenda",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
+      "repo": "xxxpixel-x/sepio",
       "installType": "template",
       "supportedEngines": [
         "claude-code",
@@ -77,8 +77,8 @@
         "zh": "检查论证、实现和交付物中的缺陷。",
         "en": "Identify defects in reasoning, implementation and deliverables."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
-      "repo": "xxxpixel-x/ai-agenda",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
+      "repo": "xxxpixel-x/sepio",
       "installType": "template",
       "supportedEngines": [
         "claude-code",
@@ -94,8 +94,8 @@
         "zh": "整理文稿结构并保持作者的原意。",
         "en": "Shape a coherent manuscript while preserving the author’s intent."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
-      "repo": "xxxpixel-x/ai-agenda",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
+      "repo": "xxxpixel-x/sepio",
       "installType": "template",
       "supportedEngines": [
         "claude-code",
@@ -111,8 +111,8 @@
         "zh": "查证资料并整理带出处的研究笔记。",
         "en": "Verify sources and prepare research notes with attribution."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
-      "repo": "xxxpixel-x/ai-agenda",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
+      "repo": "xxxpixel-x/sepio",
       "installType": "template",
       "supportedEngines": [
         "claude-code",
@@ -303,7 +303,7 @@
         {
           "id": "api-design",
           "name": "api-design",
-          "source": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json"
+          "source": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json"
         }
       ],
       "recommendedMcp": [
@@ -318,7 +318,7 @@
         "zh": "## 职责\n\n审视系统边界与架构取舍。\n\n## 工作方法\n\n梳理调用关系、数据所有权和失效模式，比较两种可行方案。\n\n## 交付与协作\n\n记录决策、约束和迁移步骤，与模块负责人核对。",
         "en": "## Responsibilities\n\nEvaluate system boundaries and architectural tradeoffs.\n\n## Working principles\n\nMap call paths, data ownership and failure modes. Compare two viable designs.\n\n## Delivery and collaboration\n\nRecord the decision, constraints and migration steps with module owners."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
       "supportedEngines": [
         "claude-code",
         "codex",
@@ -340,7 +340,7 @@
         {
           "id": "test-strategy",
           "name": "test-strategy",
-          "source": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json"
+          "source": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json"
         }
       ],
       "recommendedMcp": [
@@ -355,7 +355,7 @@
         "zh": "## 职责\n\n设计可观察、可回滚的交付流程。\n\n## 工作方法\n\n列出发布前提、健康信号与故障边界，在隔离环境验证。\n\n## 交付与协作\n\n交付操作记录、回滚步骤与负责人，明确何时中止发布。",
         "en": "## Responsibilities\n\nDesign observable and reversible releases.\n\n## Working principles\n\nList release prerequisites, health signals and failure boundaries. Verify them in isolation.\n\n## Delivery and collaboration\n\nDeliver the runbook, rollback steps and owners, including when to halt rollout."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
       "supportedEngines": [
         "claude-code",
         "codex",
@@ -380,7 +380,7 @@
         "zh": "设计、实现与运维共同交付。",
         "en": "Design, implement and operate a release together."
       },
-      "sourceUrl": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json",
+      "sourceUrl": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json",
       "supportedEngines": [
         "claude-code",
         "codex",

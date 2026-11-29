@@ -299,7 +299,7 @@ function disposeMemoryPane() {
   heroFx = emptyFx = view = pendingFocusId = null;
 }
 
-window.addEventListener('agenda:space-event', ({ detail }) => {
+window.addEventListener('sepio:space-event', ({ detail }) => {
   if (!detail?.space?.id) return;
   if (detail.type === 'memory_changed') {
     if (view && currentPanel() === 'memory' && detail.space.id === view.id) {

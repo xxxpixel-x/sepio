@@ -42,7 +42,7 @@ export function taskSnapshotAt(tasks, atTs) {
 }
 
 export async function replaySpace({ spaceData, registry, writer, batchSize = 10, outDir = null }) {
-  const workDir = outDir || fs.mkdtempSync(path.join(os.tmpdir(), 'agenda-replay-'));
+  const workDir = outDir || fs.mkdtempSync(path.join(os.tmpdir(), 'sepio-replay-'));
   const cleanup = !outDir;
   try {
     const memory = openMemory(path.join(workDir, 'memory'));

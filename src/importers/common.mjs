@@ -1,6 +1,6 @@
 // 读取外部 AI 会话记录的公共部分。
 // 每个来源模块导出：
-//   meta = { id, label, engine }          engine：Agenda 里对应的 AI 类型；没有对应的写 null（只导入文字）
+//   meta = { id, label, engine }          engine：Sepio 里对应的 AI 类型；没有对应的写 null（只导入文字）
 //   list() -> [{ id, title, cwd, updatedAt }]
 //   read(id) -> { id, title, cwd, entries: [{ key, role: 'user'|'ai', text, acts: [string], ts }] }
 // 只读取，不改动任何记录文件。要兼容 Windows / macOS / Linux：找文件夹用下面的 homeDir / appDataDir。

@@ -99,7 +99,7 @@ async function promptTurn(id, params) {
     return;
   }
   if (has('activities')) {
-    for (const [kind, rawInput] of [['read', { path: 'notes.md' }], ['fetch', { query: 'agenda' }], ['other', {}]]) {
+    for (const [kind, rawInput] of [['read', { path: 'notes.md' }], ['fetch', { query: 'sepio' }], ['other', {}]]) {
       tool({ toolCallId: kind, kind, title: 'Inspect', rawInput });
       update({ sessionUpdate: 'tool_call_update', toolCallId: kind, status: 'completed' });
     }
@@ -127,13 +127,13 @@ async function handle(msg) {
   switch (method) {
     case 'initialize':
       assert.equal(msg.jsonrpc, '2.0');
-      assert.deepEqual(params, { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'agenda', title: 'Agenda', version: '1' } });
+      assert.deepEqual(params, { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'sepio', title: 'Sepio', version: '1' } });
       if (has('pid-file')) fs.writeFileSync(option('pid-file'), String(process.pid));
       if (has('hang-init')) return;
       if (has('crash-init')) { process.stderr.write('fixture crashed during initialize\n'); process.exitCode = 1; process.stdin.destroy(); return; }
       if (has('fail-init')) return error(id, -32001, option('fail-init', 'fixture initialize failure'));
       return result(id, { protocolVersion: 1, agentInfo: { name: 'mock-acp', version: '1.2.3', title: 'Fixture' },
-        agentCapabilities: { loadSession: true, ...(has('no-permissions') ? {} : { permissions: true }) },
+        agentCapabilities: { ...(has('no-load') ? {} : { loadSession: true }), ...(has('no-permissions') ? {} : { permissions: true }) },
         ...(has('models-in-session') ? {} : { models }) });
     case 'session/load':
       if (has('fail-load')) return error(id, -32002, 'session expired');

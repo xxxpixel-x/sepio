@@ -220,7 +220,7 @@ export const en = {
   "添加一行": "Add row",
   "密钥": "Secret",
   "配置与密钥": "Configuration and keys",
-  "Agenda 安装": "Installed by Agenda",
+  "Sepio 安装": "Installed by Sepio",
   "本机已有": "Already on this computer",
   "启用": "Enabled",
   "精选清单": "Curated catalog",
@@ -256,6 +256,8 @@ export const en = {
   'ACP 握手成功（{0}）': 'ACP handshake succeeded ({0})',
   'ACP 握手失败：{0}': 'ACP handshake failed: {0}',
   'ACP 没有返回会话 ID': 'The ACP agent did not return a session ID',
+  '这个 ACP 不支持续接会话': 'This ACP agent cannot resume sessions',
+  'ACP 接不上上次的会话：{0}': 'The ACP agent could not resume the previous session — {0}',
   'ACP 没有返回文字：{0}': 'The ACP agent returned no text: {0}',
   '修改文件': 'Edit file',
   '工具操作': 'Tool action',
@@ -454,8 +456,8 @@ Example: {"ops":[{"op":"supersede","target":12,"type":"decision","text":"Use SMS
   '子任务「{0}」在问你': 'Subtask "{0}" has a question for you',
   '子任务「{0}」出错了': 'Subtask "{0}" failed',
   '选择共享文件夹': 'Choose a shared folder',
-  'Agenda 桌面版已启动：{0}': 'Agenda desktop started at {0}',
-  'Agenda 启动失败': 'Agenda failed to start',
+  'Sepio 桌面版已启动：{0}': 'Sepio desktop started at {0}',
+  'Sepio 启动失败': 'Sepio failed to start',
   '跳过无法打开的空间：': 'Skipping unavailable space — ',
   '请求体太大': 'Request body too large',
   'JSON 格式错误': 'Invalid JSON',
@@ -500,6 +502,7 @@ Example: {"ops":[{"op":"supersede","target":12,"type":"decision","text":"Use SMS
   '回合失败': 'Turn failed',
   '未知错误': 'Unknown error',
   'Codex 没有返回内容：{0}': 'Codex returned no content — {0}',
+  'Codex 接不上上次的会话：{0}': 'Codex could not resume the previous session — {0}',
   '「我」没有同意运行刚才那条命令{0}。按这个调整做法，不要换一种写法绕过。': '“Me” denied the previous command{0}. Adjust your approach accordingly. Do not rephrase the command to bypass the decision.',
   '这里不支持这个请求': 'This request is unsupported here',
   '请求失败': 'Request failed',
@@ -683,7 +686,7 @@ Relevant quotes: 1, 2`,
   '原来的项目文件夹是 {0}，现在的共享文件夹是 {1}。原对话里提到的文件路径指的是原来的文件夹，现在读写文件以共享文件夹为准。': 'The original project folder was {0}. The current shared folder is {1}. Old file paths refer to the original folder. Use the current shared folder for file operations.',
   'imports.summary': 'Summarize this conversation for AIs joining the discussion. Cover the discussion, decisions, changes and files involved, and open questions. Use English, keep it under 1,500 words, and output only the summary.',
   'imports.handoff': 'Write a Markdown handoff document so someone can continue without reading the original conversation. Use the headings ## Progress, ## Decisions, ## Open questions, ## Next steps, and ## Related files. Write in English and output only the document.',
-  'Agenda 里没有对应的 AI 类型': 'Agenda has no matching AI type',
+  'Sepio 里没有对应的 AI 类型': 'Sepio has no matching AI type',
   '成员已经满 8 个了，先在设置里移除一个': 'The space already has 8 members. Remove one in settings first',
   '请先停止当前讨论再导入': 'Stop the discussion before importing',
   '正在整理另一段导入的对话，稍等': 'Another imported conversation is being prepared. Please wait',
@@ -861,7 +864,7 @@ Read the latest content before editing because others may have just changed it. 
 \`\`\`
 
 - Split subtasks small enough that an assignee can finish each one in a single session.
-- Give verifiable round-wide criteria in acceptance and task-specific criteria in each task's optional acceptance array. Each item states one observable result. In checks, suggest only relevant project commands (for example, an existing package.json script). Agenda runs user-confirmed commands in order.
+- Give verifiable round-wide criteria in acceptance and task-specific criteria in each task's optional acceptance array. Each item states one observable result. In checks, suggest only relevant project commands (for example, an existing package.json script). Sepio runs user-confirmed commands in order.
 - In assumptions, list the choices you made where the goal left room for interpretation. Use one sentence per choice, or an empty array if there are none.
 - Each spec must stand alone. The assignee sees the overall goal, decisions, full plan, their spec and dependency results. Include the goal, changes, constraints, permitted files and completion criteria.
 - Usually use two to six tasks. Add dependencies only when a task truly requires another to finish first.
@@ -1035,7 +1038,7 @@ Write in English.`,
   '{0}，这一轮的目标是 {1}。切回 {1} 后再合并，或者手动合并分支 {2}。': '{0}. This round targets {1}. Switch back to {1} before merging, or merge branch {2} manually.',
   '没有通过审查的子任务，不需要合并': 'There are no approved tasks to merge',
   '你的项目（{0} 分支）有 {1} 个文件改了还没提交。请先提交或暂存，再合并。': 'Your project on branch {0} has {1} uncommitted files. Commit or stash them before merging.',
-  'Agenda 任务：{0}': 'Agenda tasks — {0}',
+  'Sepio 任务：{0}': 'Sepio tasks — {0}',
   '合并冲突（{0}）。已放弃这次合并，你的项目没有变化。可以手动合并分支 {1}。': 'Merge conflicts ({0}). The merge was aborted. You can merge branch {1} manually.',
   '合并失败：{0}。你的项目没有变化，可以稍后再试，或手动合并分支 {1}。': 'Merge failed — {0}. Try again later or merge branch {1} manually.',
   '清理副本失败：{0}': 'Worktree cleanup failed — {0}',
@@ -1167,10 +1170,10 @@ Explain your decision and reasoning to the user in one or two paragraphs, then e
   '检查定时任务是否忙碌时出错：{0}': 'Could not check whether the schedule is busy: {0}',
   '定时消息只能发到聊天空间': 'Scheduled messages can only be sent to chat spaces',
   '任务模板里没有成员': 'The task template has no members',
-  '打开 Agenda': 'Open Agenda',
+  '打开 Sepio': 'Open Sepio',
   '退出': 'Quit',
-  'Agenda 还在后台运行': 'Agenda is still running in the background',
-  '设了定时任务，关掉窗口后会照常运行。从托盘图标可以打开或退出。': 'You have scheduled tasks, so Agenda keeps running after you close the window. Use the tray icon to open or quit it.',
+  'Sepio 还在后台运行': 'Sepio is still running in the background',
+  '设了定时任务，关掉窗口后会照常运行。从托盘图标可以打开或退出。': 'You have scheduled tasks, so Sepio keeps running after you close the window. Use the tray icon to open or quit it.',
   'Pi 已内置，可用接口：{0}': 'Pi is built in. Available providers: {0}',
   'Pi 已内置，先在「AI 连接」里添加 API 接口': 'Pi is built in. Add an API provider in AI Connections to get started.',
   '找不到 Pi 会话 {0}': 'Pi session {0} could not be found',
@@ -1300,7 +1303,7 @@ export const zh = {
 \`\`\`
 要求：
 - 把子任务拆得够小，让负责人一个会话就能做完。
-- 整轮的验收标准写进 acceptance，子任务专属标准写进各自可选的 acceptance 数组。每条写一个能观察、能逐项检查的结果。checks 只建议项目适用的检查命令，例如 package.json 里已有的脚本。Agenda 会按顺序执行用户确认过的命令。
+- 整轮的验收标准写进 acceptance，子任务专属标准写进各自可选的 acceptance 数组。每条写一个能观察、能逐项检查的结果。checks 只建议项目适用的检查命令，例如 package.json 里已有的脚本。Sepio 会按顺序执行用户确认过的命令。
 - assumptions 列出目标里没说清、由你按最合理的理解决定的事，每条一句话，没有就给空数组。
 - spec 必须自包含：做这件事的人看不到规划过程，只能看到总目标、已经定下的事、整体计划、自己的 spec 和前置任务的结果。写清目标、要改什么、限制、可以动哪些文件、怎样算完成。
 - 一般 2～6 个子任务；能同时做的不要设依赖（deps）；deps 只写真正需要先完成的任务 id。

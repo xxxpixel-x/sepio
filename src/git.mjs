@@ -4,9 +4,9 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const IDENTITY = (name) => ['-c', `user.name=${name}`, '-c', 'user.email=agenda@localhost', '-c', 'core.quotepath=false'];
+const IDENTITY = (name) => ['-c', `user.name=${name}`, '-c', 'user.email=sepio@localhost', '-c', 'core.quotepath=false'];
 
-export function git(args, { cwd, input, author = 'Agenda', allowFail = false, timeout = 120000 } = {}) {
+export function git(args, { cwd, input, author = 'Sepio', allowFail = false, timeout = 120000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = execFile('git', [...IDENTITY(author), ...args], {
       cwd, timeout, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8',

@@ -69,9 +69,9 @@ test('language bootstrap and JSON requests send the desktop token when available
     await api('/api/settings', { method: 'PUT', body: {} });
     const [bootstrap, settings] = requests.splice(0);
     assert.equal(bootstrap.url, '/api/app');
-    assert.equal(bootstrap.headers['X-Agenda-Languages'], navigator.languages.join(','));
+    assert.equal(bootstrap.headers['X-Sepio-Languages'], navigator.languages.join(','));
     assert.equal(settings.headers['Content-Type'], 'application/json');
-    for (const { headers } of [bootstrap, settings]) assert.equal(headers['X-Agenda-Token'], token || undefined);
+    for (const { headers } of [bootstrap, settings]) assert.equal(headers['X-Sepio-Token'], token || undefined);
   }
 });
 
@@ -852,9 +852,9 @@ test('确认计划和查看定义文件改动在请求期间禁用，失败和�
 test('合并弹窗收到分支预检错误后关闭并提示', async t => {
   const previous = state.space, shown = modalFixture(t);
   t.after(() => { state.space = previous; });
-  const run = { id: 'merge-target', mode: 'git', status: 'done', git: { baseBranch: 'main', intBranch: 'agenda-fixture' },
+  const run = { id: 'merge-target', mode: 'git', status: 'done', git: { baseBranch: 'main', intBranch: 'sepio-fixture' },
     tasks: [{ status: 'approved' }] };
-  const message = '当前是 other 分支，这一轮的目标是 main。切回 main 后再合并，或者手动合并分支 agenda-fixture。';
+  const message = '当前是 other 分支，这一轮的目标是 main。切回 main 后再合并，或者手动合并分支 sepio-fixture。';
   state.space = { ...space(), kind: 'task', run };
   const requests = [], messages = [];
   t.mock.method(element('#toasts'), 'appendChild', el => messages.push(el.textContent));

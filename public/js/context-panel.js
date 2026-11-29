@@ -1,4 +1,4 @@
-import { computeBreakdownRows, formatCountCompact, formatHandoffReason, handoffButtonState, normalizeContextResponse } from './context-memory-format.js';
+import { computeBreakdownRows, formatCountCompact, formatHandoffReason, handoffButtonState, memberHandoffChoices, normalizeContextResponse } from './context-memory-format.js';
 import { enterPanel } from './files.js';
 import { focusMemoryEntry, memoryEntryHtml, revealMemorySource } from './memory-view.js';
 import { currentPanel } from './rightbar.js';
@@ -36,12 +36,19 @@ function injectedHtml(cache, ids) {
       <button type="button" class="btn sm" data-memory-jump="${expanded}">${tr('在记忆库中查看')}${ICON.external}</button></div>` : ''}</section>`;
 }
 
+function autoHandoffHtml(member, globalPct) {
+  const options = memberHandoffChoices(member.handoffPct, globalPct, tr);
+  return `<label class="ctx-auto">${tr('自动重开')}<select data-handoff-pct="${esc(member.id)}" ${state.space.archived ? 'disabled' : ''}>
+    ${options.map((o) => `<option value="${o.value}" ${o.selected ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>`;
+}
+
 function handoffHtml(cache, member, ctx, speaking) {
   const { disabled, reason } = handoffButtonState(ctx, { speaking, archived: state.space.archived }, tr);
   const pending = cache.pending.has(member.id);
   const history = [...(ctx?.handoffs || [])].sort((a, b) => b.at - a.at);
-  return `<section class="ctx-card"><button type="button" class="btn sm" data-handoff="${esc(member.id)}"
+  return `<section class="ctx-card"><div class="ctx-handoff-row"><button type="button" class="btn sm" data-handoff="${esc(member.id)}"
     ${disabled || pending ? 'disabled' : ''} title="${esc(reason)}">${pending ? tr('正在重开…') : tr('重开这个 AI 的会话')}</button>
+    ${ctx?.mode === 'session' ? autoHandoffHtml(member, cache.context.autoHandoffPct) : ''}</div>
     ${reason ? `<p class="hint">${esc(reason)}</p>` : ''}
     ${history.length ? `<ol class="ctx-history">${history.map((h) => `<li><div>${h.at ? `<time>${esc(clock(h.at))}</time>` : ''}
       ${tr('换了新会话')} <span class="mem-pill">${esc(formatHandoffReason(h.reason, tr))}</span></div>
@@ -67,6 +74,7 @@ function paint() {
         ${avatarHtml(m.engine, m.name, m.model)}${esc(m.name)}${busy ? `<i class="ctx-busy" aria-label="${tr('正在发言')}"></i>` : ''}</button>`;
     }).join('')}</div>
     ${ctx ? `<div class="ctx-meta"><span class="mem-pill">${ctx.mode === 'session' ? tr('长会话') : tr('按轮组装')}</span>
+      ${ctx.fill ? `<span title="${esc(ctx.fill.estimated ? tr('引擎没有报告用量，这是 Sepio 的估算') : '')}">${esc(tr(ctx.fill.estimated ? '已用约 {0}%' : '已用 {0}%', [ctx.fill.pct]))}</span>` : ''}
       ${ctx.lastTurnAt ? esc(tr('上次更新 {0}', [clock(ctx.lastTurnAt)])) : ''}</div>` : ''}
     ${cache.context ? breakdownHtml(ctx?.breakdown) : `<p class="hint">${cache.failed ? tr('暂时无法读取上下文') : tr('加载中…')}</p>`}
     ${ctx?.breakdown.memory.entryIds.length ? injectedHtml(cache, ctx.breakdown.memory.entryIds) : ''}
@@ -113,12 +121,31 @@ async function handoff(memberId) {
   try {
     await api(`/api/spaces/${id}/members/${encodeURIComponent(memberId)}/handoff`, { method: 'POST' });
     if (state.space?.id === id) toast(tr('已重开 {0} 的会话', [member.name]));
-    window.dispatchEvent(new CustomEvent('agenda:context-updated', { detail: { spaceId: id } }));
+    window.dispatchEvent(new CustomEvent('sepio:context-updated', { detail: { spaceId: id } }));
   } catch (e) {
     if (state.space?.id === id) toast(e.message, 'error');
     if (e.status === 409 && pane?.id === id) refreshContextPanel();
   } finally {
     cache.pending.delete(memberId);
+    if (pane?.id === id) paint();
+  }
+}
+
+async function setHandoffPct(select) {
+  const { id } = pane;
+  const memberId = select.dataset.handoffPct;
+  select.disabled = true;
+  try {
+    const member = await api(`/api/spaces/${id}/members/${encodeURIComponent(memberId)}`, {
+      method: 'PATCH', body: { handoffPct: select.value === '' ? null : Number(select.value) },
+    });
+    if (state.space?.id === id) {
+      const i = state.space.members.findIndex((m) => m.id === memberId);
+      if (i >= 0) state.space.members[i] = member;
+    }
+    invalidateContextCache(id);
+  } catch (e) {
+    if (state.space?.id === id) toast(e.message, 'error');
     if (pane?.id === id) paint();
   }
 }
@@ -145,6 +172,7 @@ function renderContextPane(body, { space }) {
     else if (b.dataset.messageSeq) revealMemorySource(b.dataset.messageSeq);
     else if (b.dataset.handoff) handoff(b.dataset.handoff);
   };
+  root.onchange = ({ target }) => { if (target.dataset.handoffPct) setHandoffPct(target); };
   paint();
   refreshContextPanel();
 }
@@ -154,8 +182,8 @@ function disposeContextPane() {
   pane = null;
 }
 
-window.addEventListener('agenda:context-updated', ({ detail }) => invalidateContextCache(detail.spaceId));
-window.addEventListener('agenda:space-event', ({ detail }) => {
+window.addEventListener('sepio:context-updated', ({ detail }) => invalidateContextCache(detail.spaceId));
+window.addEventListener('sepio:space-event', ({ detail }) => {
   if (!pane || currentPanel() !== 'context' || pane.id !== detail?.space?.id) return;
   if (!['snapshot', 'message_done', 'state', 'members', 'run'].includes(detail.type)) return;
   paint();

@@ -8,7 +8,7 @@ import { en, t } from '../public/i18n.js';
 import { AUTO_HANDOFF_PRESETS, MEMORY_FILTERS, MEMORY_FILTER_LABELS, MEMORY_TYPE_LABELS, computeBreakdownRows,
   countMemoryFilters, filterMemoryEntries, formatActionSummary, formatCountCompact, formatHandoffReason,
   formatMemoryOrigin, formatMemorySources, handoffButtonState, matchesMemoryFilter, normalizeAutoHandoffPct,
-  normalizeContextResponse, statelessContextTip } from '../public/js/context-memory-format.js';
+  memberHandoffChoices, normalizeContextResponse, statelessContextTip } from '../public/js/context-memory-format.js';
 import { startServer } from '../src/app-server.mjs';
 import { openMemory } from '../src/memory/store.mjs';
 import { apiRequest, tempDir } from './helpers.mjs';
@@ -55,12 +55,13 @@ const breakdown = {
 
 test('normalizeContextResponse tolerates old, missing and malformed fields and preserves the full contract', () => {
   for (const raw of [null, undefined, {}, { members: [] }, { members: null }]) {
-    assert.deepEqual(normalizeContextResponse(raw), { recap: emptyRecap, members: {} });
+    assert.deepEqual(normalizeContextResponse(raw), { recap: emptyRecap, members: {}, autoHandoffPct: 50 });
   }
   const raw = { recap: { text: '# Decisions', uptoSeq: 42, version: 2, editedByUser: true, updatedAt: 12345 },
     members: { a: { mode: 'session', lastTurnAt: 12500, canHandoff: true, running: false, breakdown,
-      handoffs: [{ at: 10, reason: 'manual', summary: 'Start over' }] } } };
-  assert.deepEqual(normalizeContextResponse(raw), raw);
+      handoffs: [{ at: 10, reason: 'manual', summary: 'Start over' }], fill: { pct: 37, estimated: true }, handoffPct: 45 } }, autoHandoffPct: 50 };
+  assert.deepEqual(normalizeContextResponse({ ...raw, members: { a: { ...raw.members.a, fill: { used: 370, window: 1000, pct: 37, estimated: true } } } }), raw);
+  assert.equal(normalizeContextResponse({ members: { a: { fill: { pct: 5 } } } }).members.a.fill, null);
   const { recap, members } = normalizeContextResponse({ recap: { version: -1, text: 3 }, members: {
     empty: null, b: { handoffs: [null, {}], breakdown: { files: { tokens: Infinity }, memory: { chars: 8, entryIds: [1, 0, null, 1, -1, 4] } } },
   } });
@@ -174,8 +175,22 @@ for (const lang of ['zh', 'en']) {
   });
 }
 
+test('member threshold choices follow the global value, keep a custom value and allow turning off', () => {
+  const pick = (choices) => choices.find((c) => c.selected).value;
+  const global = memberHandoffChoices(undefined, 50, (s, a = []) => s.replace('{0}', a[0]));
+  assert.equal(global[0].label, '跟随全局（50%）');
+  assert.equal(pick(global), '');
+  assert.equal(global.at(-1).value, '0');
+  assert.equal(pick(memberHandoffChoices(45, 50)), '45');
+  assert.equal(pick(memberHandoffChoices(0, 50)), '0');
+  const custom = memberHandoffChoices(62, 50);
+  assert.equal(pick(custom), '62');
+  assert.ok(custom.findIndex((c) => c.value === '62') > custom.findIndex((c) => c.value === '60'));
+  assert.equal(memberHandoffChoices(undefined, 0, (s) => s)[0].label, '跟随全局（不自动交接）');
+});
+
 test('thresholds preserve disabled and custom values, round, clamp, and default invalid input', () => {
-  assert.deepEqual(AUTO_HANDOFF_PRESETS, [0, 30, 40, 50, 60, 70, 80, 90]);
+  assert.deepEqual(AUTO_HANDOFF_PRESETS, [0, 30, 35, 40, 45, 50, 55, 60, 70, 80, 90]);
   for (const invalid of [undefined, null, '', '  ', true, {}, -1, 'x', Infinity, NaN]) assert.equal(normalizeAutoHandoffPct(invalid), 50);
   for (const [value, expected] of [[0, 0], ['0', 0], [0.1, 1], [55, 55], ['55', 55], [59.5, 60], [101, 100]]) {
     assert.equal(normalizeAutoHandoffPct(value), expected);
@@ -201,7 +216,7 @@ test('recap editor keeps its base version, handles both conflict responses, and 
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const click = (recap) => slot.onclick({ target: { closest: () => ({ dataset: { recap } }) } });
   const type = (value) => { textarea.value = value; textarea.oninput(); };
-  const update = () => window.dispatchEvent(new CustomEvent('agenda:context-updated', { detail: { spaceId: 'a' } }));
+  const update = () => window.dispatchEvent(new CustomEvent('sepio:context-updated', { detail: { spaceId: 'a' } }));
   let latest = { text: 'First', version: 1, uptoSeq: 9 };
   let putStatus = 409, includeLatest = true, getStatus = 200, reads = 0, nextRead;
   const puts = [];
@@ -276,7 +291,7 @@ test('recap editor keeps its base version, handles both conflict responses, and 
   assert.doesNotMatch(slot.html, /disabled/);
   assert.equal(toasts.at(-1), 'Save failed');
   let updates = 0;
-  window.addEventListener('agenda:context-updated', () => updates++);
+  window.addEventListener('sepio:context-updated', () => updates++);
   putStatus = 200;
   click('save');
   await settle();
@@ -349,7 +364,7 @@ test('usage rings, quota and stateless tips tolerate independent context and usa
   const changeSpace = async (id) => {
     state.space = { id, members: [{ id: 'm' }] };
     barChanged();
-    window.dispatchEvent(new CustomEvent('agenda:context-updated', { detail: { spaceId: id } }));
+    window.dispatchEvent(new CustomEvent('sepio:context-updated', { detail: { spaceId: id } }));
     await new Promise((resolve) => setImmediate(resolve));
   };
   await changeSpace('old-server');
@@ -377,7 +392,7 @@ test('settings preserve sorted custom thresholds and roll back failed or unsuppo
   testCase.mock.method(globalThis, 'fetch', async (url, opts) => {
     if (url === '/api/app') return Response.json({ language: 'en', quotaWarn: QUOTA_WARN });
     assert.equal(url, '/api/settings');
-    if (opts.method === 'GET') return Response.json({ autoHandoffPct: 55, language: 'en' });
+    if (opts.method === 'GET') return Response.json({ autoHandoffPct: 65, language: 'en' });
     assert.equal(opts.method, 'PUT');
     const update = JSON.parse(opts.body);
     writes.push(update);
@@ -389,8 +404,8 @@ test('settings preserve sorted custom thresholds and roll back failed or unsuppo
   const el = { querySelector: (sel) => sel === '#autoHandoffPct' ? select : {}, querySelectorAll: () => [] };
   await list('settings').find((s) => s.id === 'general').render(el);
   const options = el.innerHTML.split('id="autoHandoffPct">')[1].split('</select>')[0];
-  assert.deepEqual([...options.matchAll(/value="(\d+)"/g)].map((m) => +m[1]), [0, 30, 40, 50, 55, 60, 70, 80, 90]);
-  assert.match(options, /value="55" selected/);
+  assert.deepEqual([...options.matchAll(/value="(\d+)"/g)].map((m) => +m[1]), [0, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80, 90]);
+  assert.match(options, /value="65" selected/);
   const change = async (n) => {
     select.value = String(n);
     const saving = select.onchange({ target: select });

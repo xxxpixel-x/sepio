@@ -224,7 +224,7 @@ function friendly(text, bin, source) {
  * sessionId：接续导入的 Claude Code 对话。fork 为 true 时先复制一份再接（原会话不动），返回新的会话 ID。
  * resumeAt：复制时只复制到这条消息为止（导入时的最后一条）。导入后你在 Claude Code 里接着聊的内容不带进来；
  *   用的是帮助里没列出的 --resume-session-at（Claude Code 2.1.325 实测），找不到这条消息时按接续失败处理。
- * 接续时用 --system-prompt-snapshot off，否则会一直沿用原会话第一次记下的系统提示，Agenda 的规则传不进去。
+ * 接续时用 --system-prompt-snapshot off，否则会一直沿用原会话第一次记下的系统提示，Sepio 的规则传不进去。
  */
 /** source / configDir：成员的模型来源（接口）和它独立的配置目录，由注册表给。 */
 export async function runTurn({ system, prompt, images = [], skills = [], mcp = {}, model, effort, cwd, access = 'edit', noTools = false, signal, onDelta, onActivity, onRaw, onApproval, binOverride, sessionId, fork = false, resumeAt, source, configDir, keepSession = false, sessionHome, imported = false }) {

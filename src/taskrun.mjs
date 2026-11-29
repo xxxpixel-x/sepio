@@ -107,7 +107,7 @@ export async function cleanupRunFiles(data, dir, { keepIntegration = true } = {}
   }));
   if (g.intPath) worktrees.push({ path: directChild(dir, 'integration'), branch: g.intBranch, saved: g });
   // 记录的副本或分支和按规则算出来的对不上（数据目录挪过、数据被改过）：不碰它们，也不挡住结束这一轮或删除空间
-  const trusted = g.intBranch === `agenda-${data.id}`;
+  const trusted = g.intBranch === `sepio-${data.id}`;
   for (const w of worktrees) {
     if (!trusted || path.relative(w.path, w.saved.path || w.saved.intPath) !== '' || w.branch !== (w.saved.branch || w.saved.intBranch)) {
       console.warn(tr('跳过对不上的 Git 副本：{0}', [w.saved.path || w.saved.intPath || w.path]));
@@ -212,7 +212,7 @@ export class TaskRun extends EventEmitter {
         // Windows 的短文件名或目录联接），两边都换成真实路径再算相对位置
         sub: path.relative(realPath(pre.repo), realPath(host.workspacePath)),
         baseBranch: pre.branch,
-        intBranch: `agenda-${id}`,
+        intBranch: `sepio-${id}`,
       } : null,
       status: 'planning',
       planning: { messages: [] },
@@ -598,7 +598,7 @@ export class TaskRun extends EventEmitter {
       this.host.track(this.plan());
       return;
     }
-    const feedback = fb ? { user: true, text: fb } : { name: 'Agenda', text: tr('请重新考虑分工和拆分方式。') };
+    const feedback = fb ? { user: true, text: fb } : { name: 'Sepio', text: tr('请重新考虑分工和拆分方式。') };
     this.host.track(this.plan({ feedback: [feedback] }));
   }
 
@@ -1230,7 +1230,7 @@ export class TaskRun extends EventEmitter {
   }
 
   defaultCommitMessage() {
-    return tr('Agenda 任务：{0}', [this.data.objective.split('\n')[0].slice(0, 60)]);
+    return tr('Sepio 任务：{0}', [this.data.objective.split('\n')[0].slice(0, 60)]);
   }
 
   async draftCommitMessage() {

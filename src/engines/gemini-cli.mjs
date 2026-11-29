@@ -89,7 +89,7 @@ export async function detect({ binOverride } = {}) {
 export function buildArgs({ access = 'edit', model } = {}) {
   const mode = access === 'read' ? 'default' : access === 'edit' ? 'auto_edit' : 'yolo';
   const args = ['--output-format', 'stream-json', '--approval-mode', mode, '--skip-trust'];
-  if (access !== 'full') args.push('--extensions', 'none', '--allowed-mcp-server-names', 'agenda-none');
+  if (access !== 'full') args.push('--extensions', 'none', '--allowed-mcp-server-names', 'sepio-none');
   if (model) args.push('--model', model);
   return args;
 }
@@ -119,7 +119,7 @@ function friendly(text, bin) {
   return t || tr('Gemini CLI 没有返回内容');
 }
 
-/** 每次发言都是一次性的；Agenda 的规则放在消息开头（命令行没有“追加系统提示”的参数）。 */
+/** 每次发言都是一次性的；Sepio 的规则放在消息开头（命令行没有“追加系统提示”的参数）。 */
 export async function runTurn({ system, prompt, model, cwd, access = 'edit', signal, onDelta, onActivity, onRaw, binOverride }) {
   const bin = findBin(binOverride);
   if (!bin) throw new Error(tr('没有找到 Gemini CLI'));

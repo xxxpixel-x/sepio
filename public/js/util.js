@@ -61,9 +61,10 @@ export const ICON = {
   external: svg('<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
   refresh: svg('<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>'),
   plug: svg('<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>'),
+  more: svg('<circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>'),
 };
-/** Agenda 的小脸（public/brand）：'thinking' 是它自己在忙（协调者规划、整理导入），'empty' 是空状态。AI 成员思考时用粒子，不用它。 */
-export const mascot = (kind, size = 20) => `<img class="mascot" src="/brand/agenda-${kind}.svg" width="${size}" height="${size}" alt="">`;
+/** Sepio 的小脸（public/brand）：'thinking' 是它自己在忙（协调者规划、整理导入），'empty' 是空状态。AI 成员思考时用粒子，不用它。 */
+export const mascot = (kind, size = 20) => `<img class="mascot" src="/brand/sepio-${kind}.svg" width="${size}" height="${size}" alt="">`;
 /** 空状态：小脸加一句话。 */
 export const emptyHtml = (text, cls = 'empty-files') => `<div class="${cls} empty">${mascot('empty', 40)}<span>${esc(text)}</span></div>`;
 /** 出错 / 需要注意的提示：小三角图标加文字（不用 ⚠ 字符）。 */
@@ -97,7 +98,7 @@ Object.defineProperty(state.files, 'view', {
 export async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json' };
   const token = globalThis.window?.desktop?.apiToken;
-  if (token) headers['X-Agenda-Token'] = token;
+  if (token) headers['X-Sepio-Token'] = token;
   const res = await fetch(path, {
     method: opts.method || 'GET',
     headers,

@@ -4,8 +4,9 @@
 // 只有一个成员时是单人聊天：你说一句它回一句，不轮流、不限轮次、不认 [跳过] / [结束]。
 // 「只问某个人」（userMessage 的 only）：只让这个成员回答，其他人不接话，回答大家照样看得到。
 //
-// 会话：引擎 meta.resume 的成员一直续接；单人聊天里 meta.privateSessions 的成员也续接（会话只放在 Agenda 自己的地方）。
-// 续接时只发上次之后的新消息；单人 / 多人、引擎、型号、档位、设定、权限变了就换新会话，新的长会话先带最近几轮原文。
+// 会话：能续接的成员（meta.resume，或会话放在 Sepio 自己地方的 meta.privateSessions）单人、多人聊天里都用长会话。
+// 续接时只发上次之后的新消息（你和其他成员说的都在里面）；单人 / 多人、引擎、型号、档位、设定、权限变了就换新会话，
+// 新的长会话先带最近几轮原文。memberState.est 是 Sepio 对这个会话已占上下文的估算，引擎不报用量时用它判断何时交接。
 //
 // 依赖的是一个很窄的“宿主”接口（见 space.mjs 的 createChatHost），不直接碰 Space：
 //   host.members / messages / memberState / access / maxTurns / allowedPrograms（可写）
@@ -19,7 +20,7 @@ import { resolveTurnAccess } from './access.mjs';
 import { importBlocks, briefVersions, resumeNote, resumeOpts } from './imports.mjs';
 import { isPreapproved, parseCommand, normalizeAllowed } from './approvals.mjs';
 
-import { withOverflowRetry } from './context.mjs';
+import { withOverflowRetry, estimateTokens, contextWindowFor } from './context.mjs';
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 // 新开的长会话先带最近几轮原文（更早的等第三批的交接说明和记忆库）
@@ -180,7 +181,8 @@ export class Chat {
   }
 
   longSession(member) {
-    return this.host.registry.supportsResume(member.engine) || (this.solo && !!this.host.registry.supportsPrivateSessions?.(member.engine));
+    const r = this.host.registry;
+    return !!(r.supportsResume(member.engine) || r.supportsPrivateSessions?.(member.engine));
   }
 
   turnAccess(member, isApi) {
@@ -198,10 +200,17 @@ export class Chat {
     resume ??= !!state.sessionId && state.seen != null && (!!state.importId || (long && state.sig === sessionSig(member, this.solo, access, asks)));
     const system = systemPrompt(space, member, { api, access, approvals: asks, solo: this.solo }) + (resume && state.importId
       ? `\n${resumeNote(space.messages.find((m) => m.id === state.importId) || { sourceLabel: member.engineLabel }, h.workspacePath)}\n` : '');
+    // 新开的长会话：单人聊天只带最近几轮原文；多人空间像每轮重组一样从整段历史往回装（装不下的进前情提要），
+    // 但预算压在交接比例的六成以内，免得新会话一开就超过比例、反复交接（至少留 8000，装得下必需的指令）
+    const fresh = !resume && long && !state.importId;
+    if (fresh && !this.solo && tokenBudget && h.handoffPct?.(member)) {
+      const cap = Math.floor(contextWindowFor(member, h.contextOptions?.(member)) * h.handoffPct(member) * 0.006);
+      tokenBudget = Math.min(tokenBudget, Math.max(cap, 8000));
+    }
     return buildTurnContext(space, member, {
       system, reason: this.solo ? 'solo' : reason, api, canReadMemoryDir: !!h.memoryDir && !!h.registry.supportsReadOnlyDirs?.(member.engine),
       files: api ? h.ws.snapshot() : null,
-      since: resume ? state.seen : null, recent: !resume && long && !state.importId ? recentStart(space.messages, RECENT_ROUNDS) : null,
+      since: resume ? state.seen : null, recent: fresh && this.solo ? recentStart(space.messages, RECENT_ROUNDS) : null,
       importBlocks: importBlocks(space.messages, { from: resume ? state.seen : 0, excludeId: resume ? state.importId : null, briefs: resume ? state.briefs || {} : null }),
       memory: h.memory, memoryDir: h.memoryDir, recap: h.recap?.text, recapUptoSeq: h.recap?.uptoSeq || 0, lastMemoryId: state.lastMemoryId,
       handoffNote: !resume && long ? state.pendingHandoff : '', tokenBudget,
@@ -214,7 +223,6 @@ export class Chat {
     const state = h.memberState[member.id] || {};
     const imported = state.importId ? state : null; // 接续导入对话的成员
     const solo = h.members.length === 1;
-    // 长会话：引擎本来就续接（meta.resume），或者单人聊天里会话能放在 Agenda 自己的地方（meta.privateSessions）
     const longSession = this.longSession(member);
     const canResume = longSession || !!imported;
     const outside = h.ws.begin?.() || [];
@@ -239,9 +247,10 @@ export class Chat {
 
     const started = Date.now();
     const result = { passed: false, done: false, mentions: [], error: false };
+    let sent = 0; // 这次实际发出的估算 token
     const call = (resume) => {
       const build = (budget) => this.buildContext(member, { reason, resume, tokenBudget: budget, state, turnAccess, space });
-      return withOverflowRetry(h, member, msg, build, ({ system, prompt }) => runAgentTurn(h.registry, member, {
+      return withOverflowRetry(h, member, msg, build, ({ system, prompt }) => (sent = estimateTokens(prompt) + (resume ? 0 : estimateTokens(system)), runAgentTurn(h.registry, member, {
         system, prompt, cwd: h.workspacePath, access, ...resumeOpts(resume, state),
         keepSession: longSession && !imported, imported: !!imported, readOnlyDirs: h.memoryDir ? [h.memoryDir] : [],
         signal: controller.signal, sink: msg, images,
@@ -250,7 +259,7 @@ export class Chat {
         onDelta: (t) => h.emit({ type: 'delta', id: msg.id, text: t }),
         onActivity: (a) => h.emit({ type: 'activity', id: msg.id, activity: a }),
         onApproval: asks ? (req) => this.requestApproval(msg, req, controller.signal) : undefined,
-      }), controller.signal, retry);
+      })), controller.signal, retry);
     };
 
     try {
@@ -273,6 +282,7 @@ export class Chat {
       msg.passed = mk.passed;
       msg.done = mk.done;
       if (r.model && !member.model) msg.model = r.model;
+      const est = (resume && !fellBack ? state.est || 0 : 0) + sent + estimateTokens(r.text);
       result.passed = mk.passed;
       result.done = mk.done;
       result.mentions = mk.passed ? [] : mentionsIn(mk.text, h.members, member.id);
@@ -280,9 +290,9 @@ export class Chat {
         delete h.memberState[member.id];
         h.emit({ type: 'notice', level: 'error', text: tr('{0} 接不上导入的原会话了，之后按普通成员发言。', [member.name]) });
       } else if (imported) {
-        h.memberState[member.id] = { ...imported, sessionId: r.sessionId || imported.sessionId, fork: false, seen, lastMemoryId, briefs: briefVersions(space.messages) };
+        h.memberState[member.id] = { ...imported, sessionId: r.sessionId || imported.sessionId, fork: false, seen, lastMemoryId, briefs: briefVersions(space.messages), est };
       } else if (canResume) {
-        h.memberState[member.id] = { sessionId: r.sessionId, seen, lastMemoryId, briefs: briefVersions(space.messages), sig };
+        h.memberState[member.id] = { sessionId: r.sessionId, seen, lastMemoryId, briefs: briefVersions(space.messages), sig, est };
       } else {
         delete h.memberState[member.id]; // 切回一次性对话（比如单人聊天加了成员）：之前的长会话不再用
       }

@@ -444,6 +444,15 @@ export async function openSpaceSettings() {
   }, { once: true });
   tabs.forEach((tab, i) => tab.render(panels[i], ctx));
 
+  const closeBtn = $('.modal-foot [data-act=close]', dlg);
+  const save = $('.modal-foot [data-act=save]', dlg);
+  const syncFooter = (tab) => {
+    const instant = tab.id === 'schedules';
+    save.hidden = instant;
+    closeBtn.textContent = instant ? tr('关闭') : tr('取消');
+  };
+  syncFooter(active);
+
   const select = (index) => {
     buttons.forEach((button, i) => {
       const selected = i === index;
@@ -452,6 +461,7 @@ export async function openSpaceSettings() {
       button.tabIndex = selected ? 0 : -1;
       panels[i].hidden = !selected;
     });
+    syncFooter(tabs[index]);
     store('rt:spaceTab', tabs[index].id);
   };
   buttons.forEach((button, i) => {
@@ -470,7 +480,6 @@ export async function openSpaceSettings() {
     button.addEventListener('click', () => dlg.close());
   }
   $('.modal-foot [data-act=delete]', dlg).addEventListener('click', () => openDeleteSpaceModal(sp));
-  const save = $('.modal-foot [data-act=save]', dlg);
   const archive = $('[data-act=archive]', dlg);
   if (archive) archive.onclick = () => { dlg.close(); setSpaceArchived(sp.id, true); };
   save.addEventListener('click', async () => {

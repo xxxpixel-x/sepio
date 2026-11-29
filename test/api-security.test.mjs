@@ -111,7 +111,7 @@ test('read cookies are port scoped and require same-origin or absent fetch metad
   assert.match(server.token, /^[a-f0-9]{64}$/);
   assert.match(server.cookieToken, /^[a-f0-9]{64}$/);
   assert.notEqual(server.cookieToken, server.token);
-  assert.equal(server.cookieName, 'agenda_sid_' + server.port);
+  assert.equal(server.cookieName, 'sepio_sid_' + server.port);
   const cookie = `${server.cookieName}=${server.cookieToken}`;
   for (const route of ['/api/spaces', '/api/events']) {
     const headers = { Cookie: 'unrelated=1; ' + cookie + '; theme=light' };
@@ -120,11 +120,11 @@ test('read cookies are port scoped and require same-origin or absent fetch metad
     for (const site of ['cross-site', 'same-site', 'none']) {
       assert.equal(await status(server, route, 'GET', { ...headers, 'Sec-Fetch-Site': site }), 401);
     }
-    assert.equal(await status(server, route, 'GET', { 'X-Agenda-Token': server.token, 'Sec-Fetch-Site': 'cross-site' }), 200);
+    assert.equal(await status(server, route, 'GET', { 'X-Sepio-Token': server.token, 'Sec-Fetch-Site': 'cross-site' }), 200);
   }
   for (const headers of [
     { Cookie: 'other_' + cookie }, { Cookie: server.cookieName + '=' + server.token },
-    { 'X-Agenda-Token': server.cookieToken }, { 'X-Agenda-Token': 'é'.repeat(server.token.length) },
+    { 'X-Sepio-Token': server.cookieToken }, { 'X-Sepio-Token': 'é'.repeat(server.token.length) },
   ]) assert.equal(await status(server, '/api/spaces', 'GET', headers), 401);
 
   const second = await serve(t, { auth: { cookieToken: server.cookieToken } });
@@ -137,12 +137,12 @@ test('read cookies are port scoped and require same-origin or absent fetch metad
 test('writes require the header token, matching HTTP origin and JSON in that order', async (t) => {
   const auth = { token: 'header-secret', cookieToken: 'read-secret' };
   const server = await serve(t, { auth });
-  const token = { 'X-Agenda-Token': auth.token };
+  const token = { 'X-Sepio-Token': auth.token };
   const headers = { Origin: server.url, 'Content-Type': 'application/json' };
   const cookie = { Cookie: server.cookieName + '=' + auth.cookieToken };
   for (const [method, route] of [['POST', '/api/spaces'], ['PUT', '/api/settings'], ['PATCH', '/api/schedules/id'], ['DELETE', '/api/spaces/id']]) {
     assert.equal(await status(server, route, method, { ...headers, ...cookie }), 401);
-    assert.equal(await status(server, route, method, { ...cookie, 'X-Agenda-Token': 'invalid' }), 401);
+    assert.equal(await status(server, route, method, { ...cookie, 'X-Sepio-Token': 'invalid' }), 401);
     assert.equal(await status(server, route, method, token), 403);
     for (const origin of ['http://evil.example', 'null', `https://localhost:${server.port}`, `http://127.0.0.1:${server.port}`, server.url + '/path']) {
       assert.equal(await status(server, route, method, { ...token, Origin: origin }), 403);

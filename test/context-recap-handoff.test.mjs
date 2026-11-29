@@ -100,7 +100,8 @@ test('auto-handoff uses old session, files failed approaches, then hands three r
   space.userMessage('第1题');
   await idle(space);
   space.registry.settings.update({ autoHandoffPct: 50 });
-  for (const [i, incomplete] of [[2, {}], [3, { contextWindow: 100 }], [4, { contextUsed: 98 }]]) {
+  // 缺的「已用」用 Sepio 的估算补，缺的窗口用型号预设（Claude 20 万）补：这几轮都远没到 50%
+  for (const [i, incomplete] of [[2, {}], [3, { contextWindow: 1000000 }], [4, { contextUsed: 98 }]]) {
     usage = incomplete;
     space.userMessage('第' + i + '题');
     await idle(space);
@@ -163,8 +164,44 @@ test('handoff failures and aborts preserve the old session; configuration change
   space.update({ members: [alice, bob] });
   assert.equal(space.data.memberState[alice.id], undefined);
   await idle(space);
-  assert.equal(space.data.memberState[alice.id], undefined);
+  // 多人空间里也是长会话：新会话照样带上交接说明
+  assert.match(space.data.memberState[alice.id].pendingHandoff, /T2/);
   assert.deepEqual(space.data.handoffs[alice.id].map((h) => h.reason), ['config_changed', 'config_changed']);
+});
+
+test('members hand off at their own threshold, using Sepio estimates when the engine reports no usage', async (t) => {
+  const space = makeSpace(tempDir(t), { members: [alice, bob] });
+  t.after(() => settleSpace(space));
+  const handoffs = [];
+  space.registry.supportsResume = (engine) => engine === bob.engine;
+  space.registry.runTurn = async (engine, opts) => {
+    if (isMemoryCall(opts)) return MEMORY_IDLE;
+    if (isHandoffCall(opts)) { handoffs.push(engine); return HANDOFF_IDLE; }
+    opts.onDelta('好');
+    // Alice 报告用量（窗口 1000，已用 400）；Bob 什么都不报
+    return { text: '好', sessionId: opts.sessionId || engine + '-session', ...(engine === alice.engine ? { usage: { contextUsed: 400, contextWindow: 1000 } } : {}) };
+  };
+  space.registry.settings.update({ autoHandoffPct: 50 });
+  assert.throws(() => space.updateMember(alice.id, { handoffPct: 5 }), /10 到 95/);
+  space.updateMember(alice.id, { handoffPct: 40 });
+  space.updateMember(bob.id, { handoffPct: 0 });
+  space.userMessage('@Alice @Bob 各说一句');
+  await idle(space);
+  assert.deepEqual(handoffs, [alice.engine]);
+  assert.ok(space.data.memberState[bob.id].est > 0);
+
+  const view = space.contextView();
+  assert.equal(view.autoHandoffPct, 50);
+  assert.deepEqual([view.members[alice.id].handoffPct, view.members[bob.id].handoffPct], [40, 0]);
+  assert.deepEqual(view.members[bob.id].fill.estimated, true);
+
+  // 估算也能触发：把 Bob 的窗口学成很小，并改回跟随全局
+  space.registry.settings.rememberContextLimit('codex:default', 100);
+  space.updateMember(bob.id, { handoffPct: null });
+  assert.equal(space.data.members.find((m) => m.id === bob.id).handoffPct, undefined);
+  space.autoHandoff();
+  await idle(space);
+  assert.deepEqual(handoffs, [alice.engine, bob.engine]);
 });
 
 test('context, recap, settings and manual handoff HTTP responses have the exact contract', async (t) => {
@@ -179,11 +216,12 @@ test('context, recap, settings and manual handoff HTTP responses have the exact 
   assert.equal(created.status, 201);
   const url = '/api/spaces/' + created.data.id;
   const preview = (await call(url + '/context')).data;
-  assert.deepEqual(Object.keys(preview).sort(), ['members', 'recap']);
+  assert.deepEqual(Object.keys(preview).sort(), ['autoHandoffPct', 'members', 'recap']);
+  assert.equal(preview.autoHandoffPct, 50);
   assert.deepEqual(preview.recap, empty);
   const p = preview.members[alice.id];
-  assert.deepEqual(Object.keys(p).sort(), ['breakdown', 'canHandoff', 'handoffs', 'lastTurnAt', 'mode', 'running']);
-  assert.deepEqual([p.lastTurnAt, p.mode, p.canHandoff, p.running, p.handoffs], [0, 'session', true, false, []]);
+  assert.deepEqual(Object.keys(p).sort(), ['breakdown', 'canHandoff', 'fill', 'handoffPct', 'handoffs', 'lastTurnAt', 'mode', 'running']);
+  assert.deepEqual([p.lastTurnAt, p.mode, p.canHandoff, p.running, p.handoffs, p.fill, p.handoffPct], [0, 'session', true, false, [], null, 50]);
   for (const [section, fields] of Object.entries({ system: [], recap: [], imports: [], files: [], recent: ['count'], omitted: ['count'], memory: ['entryIds'] })) {
     assert.deepEqual(Object.keys(p.breakdown[section]).sort(), ['chars', 'tokens', ...fields].sort());
   }

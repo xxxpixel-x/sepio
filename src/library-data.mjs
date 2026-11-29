@@ -17,7 +17,7 @@ export const BUILTIN_ROLES = [
       {
         "id": "frontend-design",
         "name": "frontend-design",
-        "source": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json"
+        "source": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json"
       }
     ],
     "recommendedMcp": [
@@ -54,7 +54,7 @@ export const BUILTIN_ROLES = [
       {
         "id": "api-design",
         "name": "api-design",
-        "source": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json"
+        "source": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json"
       }
     ],
     "recommendedMcp": [
@@ -91,7 +91,7 @@ export const BUILTIN_ROLES = [
       {
         "id": "test-strategy",
         "name": "test-strategy",
-        "source": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json"
+        "source": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json"
       }
     ],
     "recommendedMcp": [
@@ -122,7 +122,7 @@ export const BUILTIN_ROLES = [
       {
         "id": "prd-writing",
         "name": "prd-writing",
-        "source": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json"
+        "source": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json"
       }
     ],
     "recommendedMcp": [
@@ -153,7 +153,7 @@ export const BUILTIN_ROLES = [
       {
         "id": "code-review",
         "name": "code-review",
-        "source": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json"
+        "source": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json"
       }
     ],
     "recommendedMcp": [
@@ -190,7 +190,7 @@ export const BUILTIN_ROLES = [
       {
         "id": "copy-editing",
         "name": "copy-editing",
-        "source": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json"
+        "source": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json"
       }
     ],
     "recommendedMcp": [
@@ -221,7 +221,7 @@ export const BUILTIN_ROLES = [
       {
         "id": "deep-research",
         "name": "deep-research",
-        "source": "https://github.com/xxxpixel-x/ai-agenda/blob/main/src/catalog/marketplace.json"
+        "source": "https://github.com/xxxpixel-x/sepio/blob/main/src/catalog/marketplace.json"
       }
     ],
     "recommendedMcp": [

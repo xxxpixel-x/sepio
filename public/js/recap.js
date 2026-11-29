@@ -62,7 +62,7 @@ async function save(v) {
       v.draft = v.conflict = null;
       toast(tr('前情提要已保存'));
     }
-    window.dispatchEvent(new CustomEvent('agenda:context-updated', { detail: { spaceId: v.id } }));
+    window.dispatchEvent(new CustomEvent('sepio:context-updated', { detail: { spaceId: v.id } }));
   } catch (err) {
     if (!isCurrent(v)) return;
     if (err.status === 409) v.conflict = { recap: err.data?.recap };
@@ -117,12 +117,12 @@ export function syncRecapSlot(space) {
   refresh(v);
 }
 
-window.addEventListener('agenda:space-event', ({ detail }) => {
+window.addEventListener('sepio:space-event', ({ detail }) => {
   if (!view || detail?.space?.id !== view.id || !['message_done', 'run', 'state'].includes(detail.type)) return;
   const v = view;
   clearTimeout(timer);
   timer = setTimeout(() => refresh(v), 200);
 });
-window.addEventListener('agenda:context-updated', ({ detail }) => {
+window.addEventListener('sepio:context-updated', ({ detail }) => {
   if (view?.id === detail?.spaceId) refresh(view);
 });

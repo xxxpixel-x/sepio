@@ -5,9 +5,9 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("Agenda")]
-[assembly: AssemblyDescription("Agenda 桌面应用启动器")]
-[assembly: AssemblyProduct("Agenda")]
+[assembly: AssemblyTitle("Sepio")]
+[assembly: AssemblyDescription("Sepio 桌面应用启动器")]
+[assembly: AssemblyProduct("Sepio")]
 
 internal static class Launcher
 {
@@ -23,14 +23,14 @@ internal static class Launcher
             if (!File.Exists(Path.Combine(root, "electron", "main.cjs")))
             {
                 throw new InvalidOperationException(
-                    "找不到 Agenda 的程序文件。\n\n请把“Agenda.exe”放回项目文件夹。" +
+                    "找不到 Sepio 的程序文件。\n\n请把“Sepio.exe”放回项目文件夹。" +
                     "如需从桌面打开，请给它创建快捷方式，不要单独移动这个文件。");
             }
             if (!File.Exists(runtime))
             {
                 throw new InvalidOperationException(
                     "还没有安装桌面运行组件。\n\n请先双击项目文件夹中的“启动.cmd”完成首次安装，" +
-                    "之后就可以直接双击“Agenda.exe”打开。");
+                    "之后就可以直接双击“Sepio.exe”打开。");
             }
 
             // Resolve paths from the executable, even when opened through a shortcut.
@@ -58,7 +58,7 @@ internal static class Launcher
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, "Agenda 启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(error.Message, "Sepio 启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

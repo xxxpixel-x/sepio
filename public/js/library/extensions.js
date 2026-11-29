@@ -44,7 +44,7 @@ libraryPage('extensions',tr('skill 与 MCP'),ICON.plug,30,async (el,refresh) => 
   const data = await lib('extensions');
   el.innerHTML = '<div class="lib-toolbar">' + button('github',tr('从 GitHub 安装 skill')) + button('add',tr('添加 MCP')) + '</div>'
     + ['skills','mcp'].map(k => '<h2>' + (k === 'skills' ? 'Skills' : 'MCP') + '</h2><div class="lib-list">' + (data[k].map(s => `<article class="lib-row" data-group="${k}"><div><h3>${esc(s.name)}</h3><p>${esc(s.description)}</p><div class="lib-tags" title="${s.removable ? '' : tr('本机已有的资源只能停用')}">
-      ${chip(s.removable ? tr('Agenda 安装') : tr('本机已有'))}${k === 'mcp' ? modeChip(s.mode) : ''}</div></div><label><input type="checkbox" data-switch="${esc(s.id)}" ${s.enabled ? 'checked' : ''}> ${tr('启用')}</label>
+      ${chip(s.removable ? tr('Sepio 安装') : tr('本机已有'))}${k === 'mcp' ? modeChip(s.mode) : ''}</div></div><label><input type="checkbox" data-switch="${esc(s.id)}" ${s.enabled ? 'checked' : ''}> ${tr('启用')}</label>
       ${s.removable ? (k === 'mcp' ? button('edit',tr('配置与密钥'),s.id) : '') + button('delete',tr('删除'),s.id) : ''}</article>`).join('') || '<p class="hint">' + tr('尚未安装') + '</p>') + '</div>').join('');
   el.onchange = async e => {
     const id = e.target.dataset.switch;

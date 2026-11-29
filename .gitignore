@@ -4,7 +4,7 @@ node_modules/
 /out/
 /build/
 /coverage/
-/Agenda.exe
+/Sepio.exe
 
 # Local application data, imported chats, and debug output
 /data/

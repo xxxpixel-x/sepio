@@ -26,6 +26,7 @@ const stopWelcomeFx = () => { welcomeFx?.stop(); welcomeFx = null; };
 /** 离开空间（去整页设置等）：断开事件流，空间、欢迎页和文件面板都收起。 */
 export function leaveSpace() {
   closeStream();
+  hideSpaceMoreMenu();
   resetRecap();
   trackNoteView(null);
   stopWelcomeFx();
@@ -39,8 +40,8 @@ export function showWelcome() {
   leaveSpace();
   $('#welcomeView').hidden = false;
   welcomeFx = mountParticles($('#welcomeArt'), { mode: 'ambient' });
-  $('#mobileTitle').textContent = 'Agenda';
-  document.title = 'Agenda';
+  $('#mobileTitle').textContent = 'Sepio';
+  document.title = 'Sepio';
   renderSpaceList();
 }
 
@@ -181,7 +182,7 @@ function handleEvent(ev) {
       break;
   }
   if (['snapshot', 'message_done', 'state', 'members', 'run'].includes(ev.type)) {
-    window.dispatchEvent(new CustomEvent('agenda:space-event', { detail: { type: ev.type, space: state.space, event: ev } }));
+    window.dispatchEvent(new CustomEvent('sepio:space-event', { detail: { type: ev.type, space: state.space, event: ev } }));
   }
 }
 
@@ -191,7 +192,7 @@ const hiddenMessage = (m) => m.kind === 'ai' && !m.streaming && !m.text && !m.er
 function renderSpace() {
   const sp = state.space;
   hideMemberPop();
-  document.title = `${sp.title} · Agenda`;
+  document.title = `${sp.title} · Sepio`;
   $('#mobileTitle').textContent = sp.title;
   $('#spaceTitle').textContent = sp.title;
   $('#spaceKind').innerHTML = ICON[sp.kind === 'task' ? 'task' : 'chat'];
@@ -239,6 +240,7 @@ export function renderComposer() {
   }
   renderAttachments();
   renderOnlyTag();
+  renderChatBar();
   input.placeholder = idle ? tr('说说下一轮想做什么，或问问协调者') : sp.kind === 'task' ? TASK_PLACEHOLDER : chatPlaceholder(isSolo(sp));
 }
 
@@ -265,22 +267,69 @@ function renderOnlyTag() {
 }
 onlyTag.addEventListener('click', (e) => { if (e.target.closest('[data-only-clear]')) { setOnly(null); input.focus(); } });
 
+function hideSpaceMoreMenu() {
+  const menu = $('#spaceMoreMenu');
+  if (menu) menu.hidden = true;
+  $('#spaceActions [data-act="more"]')?.setAttribute('aria-expanded', 'false');
+}
+
+function openSpaceMoreMenu(btn) {
+  const sp = state.space;
+  const menu = $('#spaceMoreMenu');
+  if (!sp || !menu) return;
+  const items = [
+    ...(sp.archived ? [] : [['import', tr('导入对话')]]),
+    ['export', tr('导出')],
+  ];
+  menu.innerHTML = items.map(([a, l]) => `<button type="button" role="menuitem" data-act="${a}">${esc(l)}</button>`).join('');
+  menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  const r = btn.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`;
+  $('button', menu)?.focus({ preventScroll: true });
+}
+
+function renderChatBar() {
+  const bar = $('#chatBar');
+  const sp = state.space;
+  if (!bar) return;
+  if (!sp || sp.kind === 'task' || sp.archived || state.picking) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  const next = (sp.queue || []).map((id) => memberOf(id)?.name).filter(Boolean);
+  const queueText = next.length && !isSolo(sp) ? tr('接下来：{0}', [next.slice(0, 5).join(' → ')]) : '';
+  const btns = sp.running
+    ? [...(sp.speaking ? [['skip', tr('跳过当前')]] : []), ['stop', tr('停止')]]
+    : isSolo(sp) ? [] : [['continue', tr('继续讨论')]];
+  if (!queueText && !btns.length) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = `${queueText ? `<span class="cb-queue" title="${esc(queueText)}">${esc(queueText)}</span>` : ''}
+    ${btns.length ? `<div class="cb-actions">${btns.map(([a, l]) => `<button type="button" class="btn sm ${a === 'stop' ? 'danger' : ''}" data-act="${a}">${l}</button>`).join('')}</div>` : ''}`;
+}
+
 export function renderHeader() {
   const sp = state.space;
   const task = sp.kind === 'task';
-  const next = (sp.queue || []).map((id) => memberOf(id)?.name).filter(Boolean);
   const q = $('#queueInfo');
-  q.textContent = task ? taskStatusText() : next.length && !isSolo(sp) ? tr('接下来：{0}', [next.slice(0, 5).join(' → ')]) : '';
+  q.textContent = task ? taskStatusText() : '';
   q.hidden = !q.textContent;
   q.classList.toggle('link', task);
-  const btns = task ? [] : sp.running
-    ? [['stop', tr('停止')], ...(sp.speaking ? [['skip', tr('跳过当前')]] : [])]
-    : isSolo(sp) ? [] : [['continue', tr('继续讨论')]];
   const side = rightbarOpen();
-  const icons = [...(sp.archived ? [] : [['import', tr('导入对话')], ['settings', task ? tr('任务空间设置') : tr('空间设置')]]), ['export', tr('导出')], ['panel', side ? tr('收起侧栏') : tr('展开侧栏'), side, !side && rightbarAlert()]];
-  $('#spaceActions').innerHTML = btns.map(([a, l]) => `<button type="button" class="btn sm ${a === 'stop' ? 'danger' : ''}" data-act="${a}">${l}</button>`).join('')
-    + icons.map(([a, l, on, dot]) => `<button type="button" class="icon-btn ${on ? 'on' : ''} ${dot ? 'has-dot' : ''}" data-act="${a}" title="${l}" aria-label="${l}" ${a === 'panel' ? `aria-expanded="${!!on}"` : ''}>${ICON[a]}</button>`).join('');
-
+  const moreOpen = !$('#spaceMoreMenu')?.hidden;
+  const icons = [
+    ...(sp.archived ? [] : [['settings', task ? tr('任务空间设置') : tr('空间设置')]]),
+    ['more', tr('更多操作'), moreOpen],
+    ['panel', side ? tr('收起侧栏') : tr('展开侧栏'), side, !side && rightbarAlert()],
+  ];
+  $('#spaceActions').innerHTML = icons.map(([a, l, on, dot]) => `<button type="button" class="icon-btn ${on ? 'on' : ''} ${dot ? 'has-dot' : ''}" data-act="${a}" title="${l}" aria-label="${l}" ${a === 'panel' ? `aria-expanded="${!!on}"` : a === 'more' ? `aria-haspopup="menu" aria-expanded="${!!on}"` : ''}>${ICON[a]}</button>`).join('');
+  renderChatBar();
 }
 
 // 聊天的「可运行命令」档下，没法在运行前先问你的命令行 AI 只能改文件
@@ -399,9 +448,32 @@ $('#memberPop').addEventListener('click', async (e) => {
   hideMemberPop();
   try { await api(`/api/spaces/${state.space.id}/control`, { method: 'POST', body: { action: 'ask', memberId: id } }); } catch (err) { toast(err.message, 'error'); }
 });
-document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#memberPop, .person')) hideMemberPop(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#memberPop').hidden) hideMemberPop(); });
-window.addEventListener('resize', hideMemberPop);
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest?.('#memberPop, .person')) hideMemberPop();
+  if (!e.target.closest?.('#spaceMoreMenu, #spaceActions [data-act="more"]')) hideSpaceMoreMenu();
+});
+document.addEventListener('keydown', (e) => {
+  const more = $('#spaceMoreMenu');
+  if (more && !more.hidden) {
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      hideSpaceMoreMenu();
+      $('#spaceActions [data-act="more"]')?.focus({ preventScroll: true });
+      if (e.key === 'Escape') e.preventDefault();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const buttons = $$('button', more);
+      if (!buttons.length) return;
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length]?.focus();
+      return;
+    }
+  }
+  if (e.key === 'Escape' && !$('#memberPop').hidden) { e.preventDefault(); hideMemberPop(); }
+});
+window.addEventListener('resize', () => { hideMemberPop(); hideSpaceMoreMenu(); });
+window.addEventListener('blur', hideSpaceMoreMenu);
 
 // ---- 命令审批卡片 ----
 const noteDrafts = new Map(); // 卡片上正在写的附言：id -> 文字（消息重绘时不丢）
@@ -555,16 +627,30 @@ function scheduleUpdate(id) {
   });
 }
 
-$('#spaceActions').addEventListener('click', async (e) => {
+$('#spaceActions').addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]');
   if (!b || !state.space) return;
   const act = b.dataset.act;
-  if (act === 'panel') { toggleRightbar(); return; }
-  if (act === 'settings') { openSpaceSettings(); return; }
+  if (act === 'panel') { hideSpaceMoreMenu(); toggleRightbar(); return; }
+  if (act === 'settings') { hideSpaceMoreMenu(); openSpaceSettings(); return; }
+  if (act === 'more') {
+    const menu = $('#spaceMoreMenu');
+    if (menu && !menu.hidden) hideSpaceMoreMenu(); else openSpaceMoreMenu(b);
+  }
+});
+$('#spaceMoreMenu')?.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b || !state.space) return;
+  const act = b.dataset.act;
+  hideSpaceMoreMenu();
   if (act === 'import') { openImportModal(); return; }
-  if (act === 'export') { location.href = `/api/spaces/${state.space.id}/export`; return; }
+  if (act === 'export') { location.href = `/api/spaces/${state.space.id}/export`; }
+});
+$('#chatBar')?.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b || !state.space) return;
   b.disabled = true;
-  try { await api(`/api/spaces/${state.space.id}/control`, { method: 'POST', body: { action: act } }); } catch (err) { toast(err.message, 'error'); b.disabled = false; }
+  try { await api(`/api/spaces/${state.space.id}/control`, { method: 'POST', body: { action: b.dataset.act } }); } catch (err) { toast(err.message, 'error'); b.disabled = false; }
 });
 $('#membersBar').addEventListener('click', (e) => {
   const p = e.target.closest('.person');

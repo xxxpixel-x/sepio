@@ -137,8 +137,10 @@ function render(body, { space: sp }) {
   const active = lookup(sp, selected.get(sp.id)) || open.at(-1);
   if (active) selected.set(sp.id, active.id);
   const nav = $('nav', root), expanded = $('details', nav)?.open;
+  const showNav = open.length > 1 || closed.length > 0;
+  nav.hidden = !showNav;
   const row = t => `<button type="button" class="btn sm ${t.id === active?.id ? 'on' : 'ghost'}" data-open-thread="${esc(t.id)}" aria-pressed="${t.id === active?.id}">${esc(t.title)}</button>`;
-  nav.innerHTML = open.slice().reverse().map(row).join('') + (closed.length ? `<details ${expanded ? 'open' : ''}><summary>${tr('已关闭（{0}）', [closed.length])}</summary>${closed.slice().reverse().map(row).join('')}</details>` : '');
+  nav.innerHTML = showNav ? open.slice().reverse().map(row).join('') + (closed.length ? `<details ${expanded ? 'open' : ''}><summary>${tr('已关闭（{0}）', [closed.length])}</summary>${closed.slice().reverse().map(row).join('')}</details>` : '') : '';
   const detail = $('[data-thread-detail]', root);
   if (!active) {
     delete detail.dataset.key;

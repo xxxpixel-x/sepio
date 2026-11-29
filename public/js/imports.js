@@ -108,7 +108,7 @@ export function importOptionsHtml(d, { members = null, cwd = '' } = {}) {
     const busy = (m) => claude && !!state.space?.memberState?.[m.id]?.importId;
     const same = members.filter((m) => m.engine === d.engine && !busy(m));
     const label = engineOf(d.engine)?.defaultName;
-    // 来源在 Agenda 里没有对应的 AI 类型（粘贴的、Trae 等）时，只导入文字，不选成员
+    // 来源在 Sepio 里没有对应的 AI 类型（粘贴的、Trae 等）时，只导入文字，不选成员
     if (label) extra += `<div class="field"><div class="label">${tr('对应成员')}</div><select id="impMember">${same.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}<option value="">${tr('新加一个 {0}', [esc(label)])}</option><option value="none">${tr('不加')}</option></select></div>`;
     const others = [...members.filter((m) => m.engine !== d.engine), ...members.filter((m) => m.engine === d.engine)];
     if (others.length) extra += `<div class="field" id="impWriterRow" data-claude="${claude ? 1 : ''}"><div class="label">${tr('由谁整理')}</div><select id="impWriter">${others.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select></div>`;

@@ -23,6 +23,14 @@
 .schedule-row .switch:has(:disabled) { opacity: .5; }
 .schedule-add { margin-top: var(--sp-3); }
 .schedule-card[hidden] + .schedule-add { margin-top: 0; }
+.schedule-bar { display: flex; justify-content: flex-start; margin-top: calc(-1 * var(--sp-5)); }
+.schedule-bar.centered { justify-content: center; margin-top: calc(-1 * var(--sp-4)); }
+.schedule-bar .schedule-add { margin-top: 0; }
+.schedule-creator { background: var(--bg); }
+.schedule-card [data-schedules-list]:not(:empty) + [data-editor] .schedule-creator { border-top: 1px solid var(--border); }
+.schedule-space-pick { padding: var(--sp-4) var(--sp-4) 0; }
+.schedule-space-pick label { display: grid; gap: var(--sp-2); font-size: var(--fs-sm); font-weight: 500; color: var(--text); }
+.schedule-space-pick select { max-width: 320px; }
 
 .schedule-editor {
   display: grid; gap: var(--sp-4); padding: var(--sp-4);

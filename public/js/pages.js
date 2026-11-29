@@ -48,7 +48,7 @@ export function showPage(page, sectionId) {
       <div class="page-content" id="pageContent"></div>
     </div>
   </div>`;
-  document.title = `${def.label} · Agenda`;
+  document.title = `${def.label} · Sepio`;
   $('#mobileTitle').textContent = tr(TITLES[page]);
   try { def.render($('#pageContent'), { page, section: def.id }); } catch (e) { console.error(e); }
   return true;

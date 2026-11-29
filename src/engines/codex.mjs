@@ -24,6 +24,8 @@ export const meta = {
   efforts: ['', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], // 具体型号支持哪些，detect 时从 codex debug models 查
   get capabilities() { return tr('读写共享文件、在共享文件夹内运行命令（沙箱）、联网搜索'); },
   approvals: true, // 运行命令前可以先问你（走 app-server）
+  // 长会话：codex exec resume / app-server thread/resume（0.169 实测）。会话只能写在 CODEX_HOME/sessions，会出现在你的 Codex 历史里
+  resume: true,
   // codex exec 的输出只有 token；上下文窗口和账号额度只有走 app-server（运行命令前先问你）时才有（0.169 实测）
   usage: { tokens: true, context: true, quota: true },
 };
@@ -110,9 +112,9 @@ export function approvalCommand({ command, commandActions }) {
 // 除了「全部权限」，不让 Codex 用上你账号和个人配置里的外部连接：
 // 应用连接器（Gmail、Slack、GitHub…）、插件、hooks、MCP 服务。型号、登录等其余设置照旧。
 export function isolationArgs(home, {
-  skills = [], mcp = {}, agentsSkillsDir = process.env.AGENDA_AGENTS_SKILLS_DIR || path.join(home ? path.dirname(home) : os.homedir(), '.agents', 'skills'),
+  skills = [], mcp = {}, agentsSkillsDir = process.env.SEPIO_AGENTS_SKILLS_DIR || path.join(home ? path.dirname(home) : os.homedir(), '.agents', 'skills'),
 } = {}) {
-  home ??= process.env.AGENDA_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  home ??= process.env.SEPIO_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
   const args = ['--disable', 'apps', '--disable', 'plugins', '--disable', 'hooks', '-c', 'notify=[]'];
   let config = '';
   try { config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8'); } catch { /* 没有个人配置 */ }
@@ -148,25 +150,37 @@ function runCodex(opts) {
   const entry = resolveNodeShim(opts.cmd);
   return runJsonl(entry ? { ...opts, ...nodeRunner(), args: [entry, ...opts.args] } : opts);
 }
-export async function runTurn({ system, prompt, images = [], skills = [], mcp = {}, model, effort, cwd, access = 'edit', noTools = false, signal, onDelta, onActivity, onRaw, onApproval, binOverride }) {
+/** 接不上上次的会话（被删了、过期了）：调用方据此改发完整上下文开新会话。 */
+const resumeFailedError = (why) => Object.assign(new Error(tr('Codex 接不上上次的会话：{0}', [brief(why || '', 200)])), { resumeFailed: true });
+
+/**
+ * sessionId：续接这个会话（只发新内容，系统提示不再重复）；keepSession：新开的会话要留着，返回它的 sessionId。
+ * 两者都没有时照旧一次性（--ephemeral）。
+ */
+export async function runTurn({ system, prompt, images = [], skills = [], mcp = {}, model, effort, cwd, access = 'edit', noTools = false, signal, onDelta, onActivity, onRaw, onApproval, binOverride, sessionId, keepSession = false }) {
   const bin = await findBin(binOverride);
   if (!bin) throw new Error(tr('没有找到 Codex'));
   if (noTools) { skills = []; mcp = {}; access = 'read'; }
   system += skillPrompt(skills);
-  if (!noTools && access === 'run' && onApproval) return runAsking({ bin, images, skills, mcp, input: `${system}\n\n${prompt}`, model, effort, cwd, signal, onDelta, onActivity, onRaw, onApproval });
+  const persist = !!sessionId || !!keepSession;
+  const input = sessionId ? prompt : `${system}\n\n${prompt}`;
+  if (!noTools && access === 'run' && onApproval) return runAsking({ bin, images, skills, mcp, input, model, effort, cwd, signal, onDelta, onActivity, onRaw, onApproval, sessionId, persist });
 
   // Codex 的沙箱：只读档 = read-only；全部权限 = 不设沙箱；其余 = 只能写共享文件夹（它运行命令也被限制在这个沙箱里）
   const sandbox = access === 'read' ? 'read-only' : access === 'full' ? 'danger-full-access' : 'workspace-write';
-  const args = [...(noTools ? [] : ['--search']), 'exec', '--json', '--skip-git-repo-check', '--ephemeral', '-s', sandbox, '-C', cwd];
+  // exec resume 不认 -s / -C：沙箱走配置项，目录靠进程的工作目录
+  const args = [...(noTools ? [] : ['--search']), 'exec', ...(sessionId ? ['resume'] : []), '--json', '--skip-git-repo-check',
+    ...(persist ? [] : ['--ephemeral']), ...(sessionId ? ['-c', `sandbox_mode="${sandbox}"`] : ['-s', sandbox, '-C', cwd])];
   args.push(...(access === 'full' ? mountedServerArgs(mcp) : isolationArgs(undefined, { skills, mcp })));
   if (model) args.push('-m', model);
   if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
   // 图片由 Codex 自己读取，不需要给沙箱内的命令开放数据目录。等号避免吞掉 stdin 的「-」。
-  args.push(...images.map((i) => `--image=${i.path}`), '-');
+  args.push(...images.map((i) => `--image=${i.path}`), ...(sessionId ? [sessionId] : []), '-');
 
   let text = '';
   let failure = null;
   let usage;
+  let threadId = null;
   const warnings = [];
   const emit = (t) => {
     if (!t) return;
@@ -179,12 +193,13 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
     cmd: bin,
     args,
     cwd,
-    input: `${system}\n\n${prompt}`,
+    input,
     signal,
     onRaw,
     onEvent(ev, ctl) {
       const item = ev.item || {};
-      if (ev.type === 'item.started') {
+      if (ev.type === 'thread.started') threadId = ev.thread_id || null;
+      else if (ev.type === 'item.started') {
         if (item.type === 'command_execution') onActivity?.({ kind: 'command', label: tr('运行 {0}', [shortCommand(item.command)]) });
         else if (item.type === 'web_search' && item.query) onActivity?.({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
       } else if (ev.type === 'item.completed') {
@@ -208,12 +223,13 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
     },
   });
 
+  if (sessionId && !threadId) throw resumeFailedError(failure || warnings[0] || r.stderr);
   if (failure) throw new Error(`Codex：${brief(failure, 300)}`);
   if (!text.trim()) {
     const why = warnings[0] || r.stderr || tr('退出码 {0}', [r.code]);
     throw new Error(tr('Codex 没有返回内容：{0}', [brief(why, 300)]));
   }
-  return usage ? { text, usage } : { text };
+  return { text, ...(persist ? { sessionId: threadId || sessionId } : {}), ...(usage ? { usage } : {}) };
 }
 
 // ---------- 运行命令前先问你：app-server ----------
@@ -224,11 +240,17 @@ const rpc = (obj) => ({ jsonrpc: '2.0', ...obj });
 const refusal = (note) => tr('「我」没有同意运行刚才那条命令{0}。按这个调整做法，不要换一种写法绕过。', [note ? tr('，理由：{0}', [note]) : '']);
 const approvalNote = (note) => tr('「我」同意了刚才那条命令，并补充：{0}', [note]);
 
-// app-server 的用量（0.169 实测）：thread/tokenUsage/updated 里 total 是这个会话的合计（每轮一个新会话，就是这一轮），
-// last 是最后一次请求，modelContextWindow 是窗口；account/rateLimits/updated 里 primary / secondary 是各个额度窗口
-export function appServerUsage(tokens, limits) {
+// app-server 的用量（0.169 实测）：thread/tokenUsage/updated 里 total 是这个会话的合计，
+// last 是最后一次请求，modelContextWindow 是窗口；account/rateLimits/updated 里 primary / secondary 是各个额度窗口。
+// 续接的会话 total 含以前几轮：base 是这一轮开始前的合计（第一次更新的 total 减去它的 last），减掉后才是这一轮的。
+const TOKEN_KEYS = ['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens'];
+export function tokensBefore(first) {
+  if (!first?.total) return null;
+  return Object.fromEntries(TOKEN_KEYS.map((k) => [k, Math.max(0, (first.total[k] || 0) - (first.last?.[k] || 0))]));
+}
+export function appServerUsage(tokens, limits, base = null) {
   if (!tokens && !limits) return undefined;
-  const t = tokens?.total || {};
+  const t = base ? Object.fromEntries(TOKEN_KEYS.map((k) => [k, Math.max(0, (tokens?.total?.[k] || 0) - base[k])])) : tokens?.total || {};
   const last = tokens?.last;
   const windows = limits ? [limits.primary, limits.secondary] : [];
   return usageOf({
@@ -239,8 +261,11 @@ export function appServerUsage(tokens, limits) {
   });
 }
 
-async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, signal, onDelta, onActivity, onRaw, onApproval }) {
+async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, signal, onDelta, onActivity, onRaw, onApproval, sessionId, persist }) {
+  let threadId = null;
+  let resumeFailed = false;
   let tokens = null;
+  let base = null;
   let limits = null;
   let text = '';
   let failure = null;
@@ -278,16 +303,22 @@ async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, 
     signal,
     onRaw,
     input: [
-      rpc({ id: 'init', method: 'initialize', params: { clientInfo: { name: 'agenda', title: 'Agenda', version: '1' } } }),
+      rpc({ id: 'init', method: 'initialize', params: { clientInfo: { name: 'sepio', title: 'Sepio', version: '1' } } }),
       rpc({ method: 'initialized' }),
-      rpc({ id: 'thread', method: 'thread/start', params: { cwd, sandbox: 'workspace-write', approvalPolicy: 'untrusted', ephemeral: true, ...(model ? { model } : {}) } }),
+      sessionId
+        ? rpc({ id: 'thread', method: 'thread/resume', params: { threadId: sessionId, cwd, sandbox: 'workspace-write', approvalPolicy: 'untrusted', excludeTurns: true, ...(model ? { model } : {}) } })
+        : rpc({ id: 'thread', method: 'thread/start', params: { cwd, sandbox: 'workspace-write', approvalPolicy: 'untrusted', ephemeral: !persist, ...(model ? { model } : {}) } }),
     ],
     onEvent(m, ctl) {
       if (m.method && m.id != null) { answer(m, ctl); return; }          // 它来问我们
       if (m.id != null) {                                                // 我们请求的结果
-        if (m.error && !String(m.id).startsWith('steer-')) { failure = m.error.message || tr('请求失败'); ctl.finish(); }
-        else if (m.id === 'thread') {
-          const params = { threadId: m.result.thread.id, input: [
+        if (m.error && !String(m.id).startsWith('steer-')) {
+          failure = m.error.message || tr('请求失败');
+          resumeFailed = !!sessionId && m.id === 'thread';
+          ctl.finish();
+        } else if (m.id === 'thread') {
+          threadId = m.result.thread.id;
+          const params = { threadId, input: [
             { type: 'text', text: input, text_elements: [] }, ...images.map((i) => ({ type: 'localImage', path: i.path })),
           ] };
           if (effort) params.effort = effort;
@@ -305,6 +336,7 @@ async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, 
         else if (item.type === 'webSearch' && item.query) onActivity?.({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
         else if (item.type === 'mcpToolCall') onActivity?.({ kind: 'tool', label: `${item.server || ''} ${item.tool || ''}`.trim() || tr('工具') });
       } else if (m.method === 'thread/tokenUsage/updated') {
+        if (sessionId && !base) base = tokensBefore(p.tokenUsage);
         tokens = p.tokenUsage || tokens;
       } else if (m.method === 'account/rateLimits/updated') {
         limits = p.rateLimits || limits;
@@ -317,11 +349,12 @@ async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, 
     },
   });
 
+  if (resumeFailed) throw resumeFailedError(failure);
   if (failure) throw new Error(`Codex：${brief(failure, 300)}`);
   if (!text.trim()) {
     const why = warnings.find(Boolean) || r.stderr || tr('退出码 {0}', [r.code]);
     throw new Error(tr('Codex 没有返回内容：{0}', [brief(why, 300)]));
   }
-  const usage = appServerUsage(tokens, limits);
-  return usage ? { text, usage } : { text };
+  const usage = appServerUsage(tokens, limits, base);
+  return { text, ...(persist ? { sessionId: threadId } : {}), ...(usage ? { usage } : {}) };
 }

@@ -1,6 +1,7 @@
 // 空间成员：校验、补全成员列表，起不重名的名字。空间和导入共用。
 import { t as tr } from './i18n.mjs';
 import { randomUUID } from 'node:crypto';
+import { validHandoffPct } from './session-fill.mjs';
 
 const MAX_MEMBERS = 8;
 export const MAX_PERSONA = 16000;
@@ -54,6 +55,8 @@ export function normalizeMembers(input, engines) {
       persona: str(m.persona, MAX_PERSONA),
       ...(validId(m.roleId) && { roleId: m.roleId, roleCustomized: m.roleCustomized === true }),
       ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }),
+      ...(validHandoffPct(m.handoffPct) && { handoffPct: m.handoffPct }), // 没有就跟随全局
+
       color: /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : engine.color,
     };
   });

@@ -110,7 +110,7 @@ for (const [mode, editMessage] of [['direct'], ['git'], ['git', true]]) {
       const message = editMessage ? 'docs: add project proposal\n\nInclude the reviewed requirements.' : draft.message;
       if (editMessage) {
         const call = t.mock.method(run, 'call', async () => { throw new Error('Fixture coordinator failure'); });
-        assert.deepEqual(await space.runAction('draft-commit'), { message: 'Agenda 任务：写一份小项目方案', drafted: false });
+        assert.deepEqual(await space.runAction('draft-commit'), { message: 'Sepio 任务：写一份小项目方案', drafted: false });
         call.mock.restore();
       }
       await space.runAction('merge', { message });
@@ -119,7 +119,7 @@ for (const [mode, editMessage] of [['direct'], ['git'], ['git', true]]) {
       assert.equal(run.data.merged.branch, 'main');
       assert.notEqual(await G.headOf(repo), initialHead);
       assert.equal((await G.repoInfo(repo)).dirty, false);
-      const branches = await G.git(['branch', '--list', 'agenda-*'], { cwd: repo });
+      const branches = await G.git(['branch', '--list', 'sepio-*'], { cwd: repo });
       assert.equal(branches.stdout.trim(), '');
     }
     for (const file of ['需求.md', '实现.md', '方案.md']) {

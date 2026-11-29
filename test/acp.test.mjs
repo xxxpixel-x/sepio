@@ -23,7 +23,7 @@ test('arguments round-trip whitespace, quotes, empty strings and Windows paths',
   assert.deepEqual(splitArgs('node "one two" three\' and four\' "C:\\Users\\foo\\script.mjs"'), ['node', 'one two', 'three and four', args[4]]);
   assert.deepEqual(splitArgs(['  one', 'two  ']), ['one', 'two']);
   assert.ok(resolveCommand('node').bin);
-  assert.equal(resolveCommand('agenda-missing-executable'), null);
+  assert.equal(resolveCommand('sepio-missing-executable'), null);
   assert.deepEqual(resolveCommand(process.execPath, ['a b']).args, ['a b']);
 });
 
@@ -90,7 +90,7 @@ test('handshake discovers models at initialization or new session and reports ac
     assert.equal(status.defaultModel, 'pro');
   }
   for (const [name, acp, available, reason] of [
-    ['missing', {}, false, /launch command/i], ['missing file', { command: 'agenda-no-such-cli' }, false, /agenda-no-such-cli/],
+    ['missing', {}, false, /launch command/i], ['missing file', { command: 'sepio-no-such-cli' }, false, /sepio-no-such-cli/],
     ['rpc', config('--fail-init', 'fixture handshake error'), true, /fixture handshake error/],
     ['exit', config('--crash-init'), true, /code 1.*fixture crashed/],
     ['timeout', config('--hang-init'), true, /timed out.*initialize/],
@@ -121,15 +121,20 @@ test('stdio streams text blocks, deduplicates activities and reports usage, mode
   assert.ok(raw.some((s) => s.includes('session/updateNotification')));
   assert.deepEqual(activities, [
     { kind: 'edit', label: 'Edit notes.md' }, { kind: 'command', label: 'Run echo ok' },
-    { kind: 'read', label: 'Read notes.md' }, { kind: 'search', label: 'Search agenda' }, { kind: 'tool', label: 'Inspect' },
+    { kind: 'read', label: 'Read notes.md' }, { kind: 'search', label: 'Search sepio' }, { kind: 'tool', label: 'Inspect' },
   ]);
   const loaded = await turn(config('--echo-model'), { cwd, sessionId: 'previous', model: 'chosen' });
   assert.equal(loaded.text, 'model=chosen');
   assert.equal(loaded.sessionId, 'previous');
-  const fresh = await turn(config('--fail-load', '--echo-model', '--no-set-model'), { cwd, sessionId: 'previous', model: 'new' });
-  assert.equal(fresh.text, 'model=new');
-  assert.equal(fresh.sessionId, 'fixture-session');
+  // 接不上旧会话时不在空会话里只发新消息：交给调用方改发完整上下文
+  await assert.rejects(turn(config('--fail-load', '--echo-model', '--no-set-model'), { cwd, sessionId: 'previous', model: 'new' }),
+    (err) => err.resumeFailed === true);
   assert.equal((await turn(config('--echo-prompt'), { cwd, system: 'system', prompt: 'question', access: 'read' })).text, 'system\n\nquestion access=read');
+  // 不能续接的 ACP：不交出会话 ID（调用方每轮发完整上下文），硬要续接就报 resumeFailed
+  assert.equal((await turn(config('--no-load'), { cwd })).sessionId, undefined);
+  await assert.rejects(turn(config('--no-load'), { cwd, sessionId: 'previous' }), (err) => err.resumeFailed === true);
+  // 续接时系统提示已在会话里，不再重复
+  assert.equal((await turn(config('--echo-prompt'), { cwd, system: 'system', prompt: 'question', access: 'read', sessionId: 'previous' })).text, 'question access=read');
   const fallback = [];
   assert.equal((await turn(config('--output', 'final'), { onDelta: (s) => fallback.push(s) })).text, 'final');
   assert.deepEqual(fallback, ['final']);

@@ -84,7 +84,8 @@ Electron 主进程启动仅监听 `127.0.0.1` 的 HTTP 服务，并以随机端�
 
 接入新引擎时，在 `src/engines/` 添加模块，并在 `index.mjs` 的 `ENGINES` 中注册。
 
-- `meta`：引擎标识、显示信息、默认模型 / 档位和能力；`kind` 区分 `cli` / `api`，`resume` 表示会话接续能力。
+- `meta`：引擎标识、显示信息、默认模型 / 档位和能力；`kind` 区分 `cli` / `api`，`resume` 表示会话接续能力（`privateSessions` 表示还能把会话放在 Sepio 自己的目录里）。两者有一个为真，这个成员在聊天空间里就用长会话：`runTurn` 收到 `keepSession` 时留住新会话并返回 `sessionId`；收到 `sessionId` 时续接，只发 `prompt`（系统提示已在会话里）；接不上时抛出带 `resumeFailed: true` 的错误，聊天会改发完整上下文开新会话。只有部分实例能续接的（ACP 看对方的 `loadSession`），不能续接时不要返回 `sessionId`。
+- 用量：`usage.contextUsed` / `contextWindow` 拿不到时不用填，自动交接会改用 Sepio 的估算和型号预设窗口（`src/session-fill.mjs`）。
 - `detect(opts)`：返回可用性、登录状态、说明，可附加动态模型、档位与默认模型。
 - `runTurn(opts)`：返回 `{ text, sessionId? }`；通过 `onDelta`、`onActivity`、`onRaw` 报告流式文本、动作与原始事件，并响应 `AbortSignal`。
 - API 引擎通过 `file-blocks.mjs` 约定的文件块修改共享文件，CLI 引擎在指定工作目录执行。
@@ -117,7 +118,7 @@ GitHub Actions 在 Windows 和 Ubuntu、Node.js 22.19.0 和 24 上执行同样�
 发布新版本：
 
 1. 改 `package.json` 里的版本号（`npm version <版本> --no-git-tag-version`），提交。
-2. 打标签并推送：`git tag -a v<版本> -m "Agenda v<版本>"`，`git push origin main v<版本>`。
+2. 打标签并推送：`git tag -a v<版本> -m "Sepio v<版本>"`，`git push origin main v<版本>`。
 3. [`release.yml`](../.github/workflows/release.yml) 会在三个系统上各自跑检查、打包，把安装包上传到同名 release；release 不存在时自动新建，并按提交生成说明。也可以在 Actions 页面手动运行，给已有标签补打。
 
 安装包没有代码签名。要签名的话，按 electron-builder 文档在仓库 Secrets 里配置证书，再去掉 `mac.identity: null`。
@@ -144,7 +145,7 @@ data-mock/                      演示模式（已忽略）
 - 内部服务不应暴露到局域网或公网，也不是多用户服务。桌面窗口启用上下文隔离、renderer sandbox，并禁用 Node integration。
 - 权限档位会传给各引擎；实际约束依赖该引擎的工具白名单、沙箱和提示词。工作目录不是文件访问沙箱。
 - 任务协作会写文件；当前工作者阶段至少使用“可改文件”，即使空间聊天设为“只读”。
-- Agenda 用当前用户的权限运行检查命令，其中会执行 AI 改过的代码。子进程环境仅去掉凭据类变量，包括 API key、令牌、密码、secret、access key 和 `AWS_*`。PATH、JAVA_HOME、conda、nvm 等工具链变量照常传递。
+- Sepio 用当前用户的权限运行检查命令，其中会执行 AI 改过的代码。子进程环境仅去掉凭据类变量，包括 API key、令牌、密码、secret、access key 和 `AWS_*`。PATH、JAVA_HOME、conda、nvm 等工具链变量照常传递。
 - 确认命令时，轮次在 `checkDefinitions` 中保存项目根配置、发现的 shell 脚本和命令直接引用的相对路径文件的 SHA-256。这里的根是检查的运行目录，缺失文件用 `null` 表示。每次验证在实际子任务副本或共享目录重新核对。文件新建、修改或删除时，三档都等用户确认改动后再运行。自动拟定的新命令仍从确认后的下一轮生效。下一轮沿用上一轮确认过的指纹，上一轮里改过的定义文件在新一轮第一次跑检查前也要确认。缺少指纹的旧轮次在首次运行检查前建立基线。
 - 定义文件名单和脚本扫描上限见 `src/check-definitions.mjs`。普通测试代码本身在确认范围之外，直接写进命令的文件路径会单独跟踪。检查程序仍能按用户权限访问磁盘。彻底隔离需要操作系统级沙盒，目前尚未实现。
 - 文件历史只保存扫描范围内普通文本的版本，不能替代 Git 或完整备份。密钥文件按原始字节的 SHA-256 摘要检测变化，历史只保存路径、时间、作者和新建或删除等元数据。打开工作区时会就地脱敏旧记录，这类改动无法撤销。

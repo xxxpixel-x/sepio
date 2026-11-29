@@ -343,25 +343,110 @@ function runRow(run, schedule, spaces) {
 
 function renderSettings(el) {
   settingsView?.dispose();
+  el.innerHTML = `<section class="set-group" data-schedules-group>
+      <div class="set-list schedule-card" data-schedules-card hidden>
+        <div data-schedules-list></div>
+        <div data-editor></div>
+      </div>
+      <div data-schedules-empty hidden></div>
+    </section>
+    <div class="schedule-bar" data-schedule-bar hidden>
+      <button type="button" class="btn sm schedule-add">${ICON.plus}${esc(tr('添加'))}</button>
+    </div>
+    <section class="set-group" data-runs-group hidden>
+      <h3 class="set-group-title">${esc(tr('运行记录'))}</h3>
+      <div class="set-list schedule-card schedule-history" data-runs-list></div>
+    </section>`;
+  const card = $('[data-schedules-card]', el);
+  const listEl = $('[data-schedules-list]', el);
+  const editor = $('[data-editor]', el);
+  const emptyEl = $('[data-schedules-empty]', el);
+  const bar = $('[data-schedule-bar]', el);
+  const add = $('.schedule-add', el);
+  const runsGroup = $('[data-runs-group]', el);
+  const runsList = $('[data-runs-list]', el);
   let byId = new Map();
-  function draw([schedules, runs, spaces]) {
-    state.spaces = spaces;
-    const owners = new Map(spaces.map((s) => [s.id, s]));
-    byId = new Map(schedules.map((s) => [s.id, s]));
-    if (!schedules.length && !runs.length) { el.innerHTML = emptyHtml(tr('还没有定时任务')); return; }
-    el.innerHTML = `${schedules.length ? `<section class="set-group"><div class="set-list schedule-card">
-      ${schedules.map((s) => scheduleRow(s, owners, { owner: owners.get(s.spaceId)?.title ?? tr('已删除的空间'), disabled: !owners.has(s.spaceId) || owners.get(s.spaceId).archived })).join('')}
-      </div></section>` : ''}
-      ${runs.length ? `<section class="set-group"><h3 class="set-group-title">${esc(tr('运行记录'))}</h3>
-        <div class="set-list schedule-card schedule-history">${runs.slice(0, 50).map((run) => runRow(run, byId.get(run.scheduleId), owners)).join('')}</div></section>` : ''}`;
+  let owners = new Map();
+  let latest = [[], [], []];
+  let creating = false;
+  let loadSeq = 0;
+
+  const writableSpaces = () => [...owners.values()].filter((s) => !s.archived);
+
+  function syncLayout() {
+    const [schedules, runs] = latest;
+    const writable = writableSpaces();
+    const hasEditor = creating || !!editor.firstChild;
+    const empty = !schedules.length && !runs.length && !hasEditor;
+    card.hidden = !schedules.length && !hasEditor;
+    emptyEl.hidden = !empty;
+    if (empty) emptyEl.innerHTML = emptyHtml(tr('还没有定时任务'));
+    bar.hidden = !writable.length || hasEditor;
+    bar.classList.toggle('centered', empty);
+    runsGroup.hidden = !runs.length;
   }
+
+  function closeEditor() {
+    loadSeq++;
+    creating = false;
+    editor.replaceChildren();
+    syncLayout();
+    add.focus();
+  }
+
+  async function openCreator(spaceId) {
+    const writable = writableSpaces();
+    if (!writable.length) return;
+    const targetId = writable.some((s) => s.id === spaceId) ? spaceId : writable[0].id;
+    const seq = ++loadSeq;
+    creating = true;
+    syncLayout();
+    const wrap = document.createElement('div');
+    wrap.className = 'schedule-creator';
+    wrap.innerHTML = `<div class="schedule-space-pick"><label><span>${esc(tr('所属空间'))}</span>
+      <select data-space-pick>${writable.map((s) => `<option value="${esc(s.id)}"${s.id === targetId ? ' selected' : ''}>${esc(s.title)}</option>`).join('')}</select></label></div>
+      <div data-space-form></div>`;
+    editor.replaceChildren(wrap);
+    const select = $('[data-space-pick]', wrap);
+    select.onchange = () => openCreator(select.value);
+    try {
+      const fullSpace = await api(`/api/spaces/${encodeURIComponent(targetId)}`);
+      if (seq !== loadSeq || !creating) return;
+      $('[data-space-form]', wrap).replaceChildren(createEditor(fullSpace, null, closeEditor, () => {
+        closeEditor();
+        view.refresh();
+      }, owners));
+      $('.seg-btn.on', wrap)?.focus();
+    } catch (e) {
+      if (seq !== loadSeq) return;
+      toast(e.message, 'error');
+      closeEditor();
+    }
+  }
+
+  function draw([schedules, runs, spaces]) {
+    latest = [schedules, runs, spaces];
+    state.spaces = spaces;
+    owners = new Map(spaces.map((s) => [s.id, s]));
+    byId = new Map(schedules.map((s) => [s.id, s]));
+    listEl.innerHTML = schedules.map((s) => scheduleRow(s, owners, {
+      owner: owners.get(s.spaceId)?.title ?? tr('已删除的空间'),
+      disabled: !owners.has(s.spaceId) || owners.get(s.spaceId).archived,
+    })).join('');
+    runsList.innerHTML = runs.slice(0, 50).map((run) => runRow(run, byId.get(run.scheduleId), owners)).join('');
+    if (creating && !writableSpaces().length) closeEditor();
+    else syncLayout();
+  }
+
+  add.onclick = () => openCreator();
   el.onclick = (event) => {
     const button = event.target.closest('.schedule-open, .schedule-run');
     if (!button || button.disabled) return;
     const id = button.dataset.space || byId.get(button.parentElement.dataset.schedule)?.spaceId;
     if (state.spaces.some((s) => s.id === id)) location.hash = `#/space/${id}`;
   };
-  settingsView = watchList(el, () => Promise.all([api(schedulesUrl), api(schedulesUrl + '/runs'), api('/api/spaces')]), draw, true);
+  const view = watchList(el, () => Promise.all([api(schedulesUrl), api(schedulesUrl + '/runs'), api('/api/spaces')]), draw, true);
+  settingsView = { dispose() { loadSeq++; creating = false; view.dispose(); } };
 }
 
 register('spaceTabs', {

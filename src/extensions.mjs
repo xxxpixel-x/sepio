@@ -27,11 +27,11 @@ function fileParts(file) {
 }
 
 export function createExtensionsManager({
-  dataDir, agentsSkillsDir = process.env.AGENDA_AGENTS_SKILLS_DIR || path.join(os.homedir(), '.agents','skills'),
-  claudeSkillsDir = process.env.AGENDA_CLAUDE_SKILLS_DIR || path.join(os.homedir(), '.claude','skills'),
-  claudeConfigDir = process.env.AGENDA_CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),
-  claudeJsonPath = process.env.AGENDA_CLAUDE_JSON || path.join(os.homedir(), '.claude.json'),
-  codexHome = process.env.AGENDA_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex'),
+  dataDir, agentsSkillsDir = process.env.SEPIO_AGENTS_SKILLS_DIR || path.join(os.homedir(), '.agents','skills'),
+  claudeSkillsDir = process.env.SEPIO_CLAUDE_SKILLS_DIR || path.join(os.homedir(), '.claude','skills'),
+  claudeConfigDir = process.env.SEPIO_CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),
+  claudeJsonPath = process.env.SEPIO_CLAUDE_JSON || path.join(os.homedir(), '.claude.json'),
+  codexHome = process.env.SEPIO_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex'),
   protect = s => ({ plain: s }), unprotect = o => o?.plain ?? '', fetchFn = globalThis.fetch, linkDirFn = null,
   roleLibrary = null,
 } = {}) {
@@ -61,7 +61,7 @@ export function createExtensionsManager({
       ids.add(id); names.add(info.name.toLowerCase());
       const tracked = state.installedSkills[id];
       const owned = tracked && path.resolve(tracked.dir) === dir;
-      result.push({ ...(owned && tracked), id, ...info, dir, origin: owned ? 'agenda' : 'local', removable: !!owned, enabled: !state.disabledSkills.includes(id) });
+      result.push({ ...(owned && tracked), id, ...info, dir, origin: owned ? 'sepio' : 'local', removable: !!owned, enabled: !state.disabledSkills.includes(id) });
     }
     return result;
   }
@@ -147,7 +147,7 @@ export function createExtensionsManager({
     const result = new Map();
     for (const [id,s] of local) {
       const managed = !s.localSource;
-      result.set(id, { ...s, origin: managed ? 'agenda' : 'local', removable: managed,
+      result.set(id, { ...s, origin: managed ? 'sepio' : 'local', removable: managed,
         enabled: !state.disabledMcp.includes(id) && (s.enabled !== false || !!state.enabledLocalMcp?.includes(id)),
         mode: state.mcpModeOverrides[id] || (['readonly','mutating'].includes(s.mode) ? s.mode : market.find('mcp', id)?.mode) || 'mutating' });
     }
@@ -155,7 +155,7 @@ export function createExtensionsManager({
   }
   function values(server, field, masked) {
     return Object.fromEntries(Object.entries(server[field] || {}).map(([k, stored]) => {
-      const encoded = server.origin === 'agenda' && server.secretKeys?.includes(k);
+      const encoded = server.origin === 'sepio' && server.secretKeys?.includes(k);
       let v = stored;
       if (encoded) { try { v = unprotect(stored) || ''; } catch { v = ''; } }
       const secret = encoded || sensitive(k) || field === 'headers' || server.origin === 'local';

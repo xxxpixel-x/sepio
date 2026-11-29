@@ -51,7 +51,7 @@ for (const copy of [false,true]) test('managed skill install, duplicate detectio
   const opts = libraryFixture(t,copy ? {linkDirFn:() => { throw new Error('link unavailable'); }} : {});
   const mgr = createExtensionsManager(opts);
   const {skill} = await mgr.installSkill({id:'frontend-design',repo:'example/missing'});
-  assert.equal(skill.origin,'agenda'); assert.equal(skill.removable,true);
+  assert.equal(skill.origin,'sepio'); assert.equal(skill.removable,true);
   assert.equal(fs.lstatSync(skill.claudeLink).isSymbolicLink(),!copy);
   assert.equal(skill.linkMethod,copy ? 'copy' : process.platform === 'win32' ? 'junction' : 'symlink');
   assert.equal(read(path.join(skill.claudeLink,'SKILL.md')),CURATED_MARKETPLACE.skills[0].template);

@@ -16,7 +16,7 @@ assignees: ''
 ## 环境
 
 - Windows 版本：
-- Agenda 版本 / commit：
+- Sepio 版本 / commit：
 - Node.js 版本（`node --version`）：
 - 启动方式：桌面版 / 演示模式
 - AI 类型与 CLI 版本（如适用）：

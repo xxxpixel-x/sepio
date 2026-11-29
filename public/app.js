@@ -1,4 +1,4 @@
-// Agenda —— 界面入口：路由与启动。各部分在 public/js/ 下。
+// Sepio —— 界面入口：路由与启动。各部分在 public/js/ 下。
 import { leaveSpace, openSpace, showWelcome } from './js/chat.js';
 import { onEnginesChange, refreshEngines } from './js/engines.js';
 import { hidePage, pageRoute, setReturnHash, showPage } from './js/pages.js';

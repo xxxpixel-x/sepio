@@ -74,7 +74,7 @@ test('单人聊天逐条回复，发言中插话也不受轮数上限影响', as
 });
 
 for (const capability of ['resume', 'privateSessions']) {
-  test(`${capability} 引擎只续接同一聊天模式的会话`, async (t) => {
+  test(`${capability} 引擎单人、多人都用长会话，换聊天模式时换新会话`, async (t) => {
     const chat = makeChat(t, { capability });
     const { space } = chat;
     const first = await sendOne(chat, '给花园取个名字');
@@ -97,11 +97,10 @@ for (const capability of ['resume', 'privateSessions']) {
     assert.match(group.system, /参与者/);
     assert.match(group.system, /@Bob/);
     assert.match(group.system, /\[跳过\]/);
-    if (capability === 'privateSessions') {
-      assert.ok(!Object.hasOwn(space.data.memberState, alice.id));
-    }
     const nextGroup = await sendOne(chat, '@Alice 换个名字');
-    assert.equal(nextGroup.sessionId, capability === 'resume' ? 'sess-3' : undefined);
+    assert.equal(nextGroup.sessionId, 'sess-3');
+    assert.match(nextGroup.prompt, /你上次发言之后的新消息/);
+    assert.doesNotMatch(nextGroup.prompt, /给步道命名/);
 
     space.update({ members: [alice] });
     const solo = await sendOne(chat, '最后给亭子命名');
@@ -132,6 +131,18 @@ for (const [setting, change] of [
     assert.equal((await sendOne(chat, '问题第6题')).sessionId, 'sess-5');
   });
 }
+
+test('多人空间新开的长会话从整段历史往回装，不只带最近三轮', async (t) => {
+  const chat = makeChat(t, { members: [alice, bob], capability: 'privateSessions' });
+  for (let n = 1; n <= 4; n++) await sendOne(chat, `问题第${n}题`, { only: bob.id });
+  const first = await sendOne(chat, '@Alice 总结一下', { only: alice.id });
+  assert.equal(first.sessionId, undefined);
+  assert.ok(first.prompt.includes('问题第1题'));
+  assert.doesNotMatch(first.prompt, /已省略/);
+  const next = await sendOne(chat, '再补一句', { only: alice.id });
+  assert.equal(next.sessionId, 'sess-5');
+  assert.doesNotMatch(next.prompt, /问题第1题/);
+});
 
 test('只问指定成员时双方的 @ 都不会让别人接话，其他成员后来能看到问答', async (t) => {
   const chat = makeChat(t, { members: [alice, bob], reply: (n) => n === 1 ? '建议湖蓝色。@Alice 你觉得呢？' : '我也赞同。' });

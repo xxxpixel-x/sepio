@@ -13,6 +13,16 @@ const PRESETS = [
   [tr('Ollama本地'), 'http://localhost:11434/v1', ''],
 ];
 
+// [名字, 启动命令, 启动参数, 图标颜色]：要先装好各家的命令行版并登录。按各家文档（2026-11-28），未实测；
+// Trae 的命令来自第三方 ACP 客户端，ZCode 没有官方 ACP，用社区桥接（npm install -g zcode-acp-server）
+const ACP_PRESETS = [
+  ['Cursor', 'agent', ['acp'], '#6b7280'],
+  ['Antigravity', 'agy', ['acp'], '#4285f4'],
+  ['CodeBuddy', 'codebuddy', ['--acp'], '#3d6dfa'],
+  ['Trae', 'traecli', ['acp', 'serve'], '#f55036'],
+  [tr('ZCode（社区桥接）'), 'zcode-acp-server', [], '#5b4bff'],
+];
+
 function button(action, label, style = '') {
   return `<button type="button" class="btn sm ${style}" data-act="${esc(action)}">${esc(label)}</button>`;
 }
@@ -137,6 +147,9 @@ async function render(el) {
     const presets = PRESETS.map(([name], i) =>
       `<button type="button" class="btn sm" data-act="preset" data-preset="${i}">${esc(name)}</button>`).join('');
     const add = item('add', ICON.plus, tr('添加接口'), '', `<div class="preset-row">${presets}${button('preset', tr('自定义'))}</div>`);
+    const acpPresets = ACP_PRESETS.map(([name], i) =>
+      `<button type="button" class="btn sm" data-act="add-acp" data-preset="${i}">${esc(name)}</button>`).join('');
+    const addAcp = item('add-acp', ICON.plus, tr('自定义 AI'), '', `<div class="preset-row">${acpPresets}${button('add-acp', tr('自定义'))}</div>`);
     el.innerHTML = `<section class="set-group">
       <h3 class="set-group-title"><span>${esc(tr('本机程序'))}</span>${button('recheck', tr('重新检测'))}</h3>
       <div class="set-list">${state.enginesLoaded ? cli.join('') : `<div class="hint" role="status">${tr('正在检测 AI 连接…')}</div>`}</div></section>
@@ -145,8 +158,7 @@ async function render(el) {
         ${[...drafts].map(([key, p]) => provider(key, p)).join('')}${add}</div></section>
       <section class="set-group"><h3 class="set-group-title">${esc(tr('自定义 AI（ACP）'))}</h3><div class="set-list">
         ${settings.customAcp.map((c) => acpItem(acpKey(c.id), c)).join('')}
-        ${[...acpDrafts].map(([key, c]) => acpItem(key, c)).join('')}
-        <div class="conn-item"><button class="conn-row" type="button" data-act="add-acp">${ICON.plus}<span class="conn-name">${tr('自定义 AI')}</span></button></div>
+        ${[...acpDrafts].map(([key, c]) => acpItem(key, c)).join('')}${addAcp}
       </div></section>`;
     for (const row of $$('.conn-item', el)) {
       const values = edits.get(row.dataset.conn);
@@ -280,8 +292,10 @@ async function render(el) {
     const action = target.dataset.act;
     if (busy || !action) return;
     if (action === 'add-acp') {
+      const [name = '', command = '', args = [], color] = ACP_PRESETS[target.dataset.preset] || [];
       const draft = `acp-draft:${++draftNumber}`;
-      acpDrafts.set(draft, { name: '', command: '', args: [] });
+      acpDrafts.set(draft, { name, command, args, ...(color ? { color } : {}) });
+      expanded.delete('add-acp');
       focusDraft(draft);
       return;
     }

@@ -194,7 +194,7 @@ export const en = {
   "添加一行": "Add row",
   "密钥": "Secret",
   "配置与密钥": "Configuration and keys",
-  "Agenda 安装": "Installed by Agenda",
+  "Sepio 安装": "Installed by Sepio",
   "本机已有": "Already on this computer",
   "启用": "Enabled",
   "精选清单": "Curated catalog",
@@ -810,6 +810,13 @@ export const en = {
   '这个任务已经结束，无法重开会话': 'This task has ended. Its session cannot be restarted.',
   '正在发言，说完后才能重开会话': 'This member is speaking. You can restart the session after the turn ends.',
   '当前成员不保持长会话，每轮已自动重新组装上下文': 'This member builds fresh context for each turn.',
+  '自动重开': 'Auto-restart',
+  'ZCode（社区桥接）': 'ZCode (community bridge)',
+  '跟随全局（{0}%）': 'Global default ({0}%)',
+  '跟随全局（不自动交接）': 'Global default (off)',
+  '已用 {0}%': '{0}% used',
+  '已用约 {0}%': '~{0}% used',
+  '引擎没有报告用量，这是 Sepio 的估算': 'This engine does not report usage. Sepio estimated it.',
   '已重开 {0} 的会话': 'Restarted the session for {0}',
   '还没有交接记录': 'No handoffs yet.',
   '自动交接': 'Automatic handoff',
@@ -890,6 +897,10 @@ export const en = {
   '默认（使用空间整理成员）': 'Default (space organizer member)',
   '{0}（已失效）': '{0} (unavailable)',
   '全局记忆整理模型（推荐便宜 API）': 'Global memory organizer (cheap API recommended)',
+  '更多': 'More',
+  '更多操作': 'More actions',
+  '更多面板': 'More panels',
+  '所属空间': 'Space',
 };
 
 export const zh = Object.fromEntries(Object.keys(en).map((key) => [key, key]));
@@ -922,9 +933,9 @@ export function localizeActivity(label) {
 export async function initLanguage() {
   let app = {};
   try {
-    const headers = { 'X-Agenda-Languages': (navigator.languages || []).join(',') };
+    const headers = { 'X-Sepio-Languages': (navigator.languages || []).join(',') };
     const token = globalThis.window?.desktop?.apiToken;
-    if (token) headers['X-Agenda-Token'] = token;
+    if (token) headers['X-Sepio-Token'] = token;
     const res = await fetch('/api/app', { headers });
     if (!res.ok) throw new Error(res.status);
     app = await res.json();

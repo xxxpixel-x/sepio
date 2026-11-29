@@ -176,7 +176,7 @@ function pickMember(host, engine, memberId) {
   const chosen = memberId == null ? host.members.find(usable) : host.members.find((m) => m.id === memberId && usable(m));
   if (chosen) return chosen;
   const meta = host.registry.list().find((e) => e.id === engine);
-  if (!meta) throw new Error(tr('Agenda 里没有对应的 AI 类型'));
+  if (!meta) throw new Error(tr('Sepio 里没有对应的 AI 类型'));
   if (membersFull(host.members)) throw new Error(tr('成员已经满 8 个了，先在设置里移除一个'));
   host.members = normalizeMembers([...host.members, { engine, name: uniqueName(host.members, meta.defaultName) }], host.registry.list());
   return host.members.at(-1);
@@ -200,7 +200,7 @@ export function importSession(host, opts = {}, session) {
   const mode = MODES.includes(opts.mode) ? opts.mode : autoMode(charsOf(s.entries));
   const topic = mode === 'topic' ? String(opts.topic || '').trim().slice(0, 40) : '';
   if (mode === 'topic' && !topic) throw new Error(tr('请填写主题'));
-  // 不加对应成员：来源在 Agenda 里没有对应的 AI 类型（粘贴的、Trae 等）；
+  // 不加对应成员：来源在 Sepio 里没有对应的 AI 类型（粘贴的、Trae 等）；
   // 或者按主题导入时选了“不加”，或者新建空间时把它从成员里去掉了
   const noMember = !host.registry.list().some((e) => e.id === s.engine)
     || (mode === 'topic' && (opts.memberId === 'none' || (opts.memberId == null && !host.members.some((m) => m.engine === s.engine))));

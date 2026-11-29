@@ -31,7 +31,7 @@ function setup(t) {
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
   }
   process.env.HOME = process.env.USERPROFILE = home;
-  const faux = fauxProvider({ provider: 'agenda-mock', models: [{ id: 'm1', reasoning: true, input: ['text', 'image'] }] });
+  const faux = fauxProvider({ provider: 'sepio-mock', models: [{ id: 'm1', reasoning: true, input: ['text', 'image'] }] });
   const turn = (steps, options = {}) => {
     faux.setResponses(steps);
     return runTurn({ cwd, agentDir, prompt: 'Hello', provider: faux.provider, ...options });
@@ -91,7 +91,7 @@ test('按成员或接口选择模型，运行时密钥保留字面值', async (t
     return stream.call(this, faux.getModel(), ctx, opts);
   });
   for (const [apiKey, override, vision, flags] of [
-    ['$AGENDA_FAKE_KEY', false, true, { disabledImages: ['member-model'] }],
+    ['$SEPIO_FAKE_KEY', false, true, { disabledImages: ['member-model'] }],
     ['!fake-key', true, false, { disabledImages: ['member-model'] }],
     ['legacy-key', false, false, { images: false }],
   ]) {
@@ -99,14 +99,14 @@ test('按成员或接口选择模型，运行时密钥保留字面值', async (t
     faux.setResponses([reply('ok')]);
     const r = await runTurn({ cwd, agentDir, conn, model: override ? 'member-model' : '', effort: override ? 'high' : 'off', prompt: 'hello' });
     assert.equal(r.text, 'ok');
-    assert.equal(selected.provider, 'agenda-sample');
+    assert.equal(selected.provider, 'sepio-sample');
     assert.equal(selected.api, 'openai-completions');
     assert.equal(selected.baseUrl, conn.baseUrl);
     assert.equal(selected.id, override ? 'member-model' : 'default-model');
     assert.deepEqual(selected.input, vision ? ['text', 'image'] : ['text']);
     assert.equal(blockImages, !vision);
     assert.equal(selected.reasoning, override);
-    assert.equal(runtime.getRegisteredProviderConfig('agenda-sample').apiKey, undefined);
+    assert.equal(runtime.getRegisteredProviderConfig('sepio-sample').apiKey, undefined);
     assert.equal((await runtime.getAuth(selected)).auth.apiKey, apiKey);
     const auth = path.join(agentDir, 'auth.json');
     assert.ok(!fs.existsSync(auth) || !fs.readFileSync(auth, 'utf8').includes(apiKey));
@@ -184,7 +184,7 @@ test('空间把 pi 的文件改动记在发言成员名下', async (t) => {
   const space = Space.create({ title: '测试', members: [{ id: 'member-a', engine: 'pi', name: '小林' }], access: 'edit', maxTurns: 1 },
     { registry, dataDir, store: new Store(path.join(dataDir, 'spaces')) });
   t.after(() => settleSpace(space));
-  faux.setResponses([call('write', { path: 'note.txt', content: 'agenda' }), reply('已写入')]);
+  faux.setResponses([call('write', { path: 'note.txt', content: 'sepio' }), reply('已写入')]);
   space.userMessage('@小林 写个文件');
   await until(() => space.running, (running) => !running);
   const msg = space.data.messages.find((m) => m.kind === 'ai');
@@ -192,7 +192,7 @@ test('空间把 pi 的文件改动记在发言成员名下', async (t) => {
   const [change] = msg.changes;
   assert.equal(change.path, 'note.txt');
   const history = JSON.parse(fs.readFileSync(space.ws.historyFile, 'utf8'));
-  assert.ok(history.some((c) => c.id === change.id && c.msgId === msg.id && c.by === '小林' && c.after === 'agenda'));
+  assert.ok(history.some((c) => c.id === change.id && c.msgId === msg.id && c.by === '小林' && c.after === 'sepio'));
 });
 
 test('子进程隔离个人和项目资源', async (t) => {
@@ -219,17 +219,17 @@ test('子进程隔离个人和项目资源', async (t) => {
 
 test('指定 skill、默认系统提示、思考档位和图片一起传给模型', async (t) => {
   const { root, turn } = setup(t);
-  const dir = path.join(root, 'agenda-skill');
+  const dir = path.join(root, 'sepio-skill');
   fs.mkdirSync(dir);
-  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: agenda-skill\ndescription: Describe the notebook\n---\nbody');
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: sepio-skill\ndescription: Describe the notebook\n---\nbody');
   const file = path.join(root, 'pixel.png');
   fs.writeFileSync(file, Buffer.from(png, 'base64'));
   let request;
   const r = await turn([(ctx, opts) => { request = { ctx, opts }; return reply('done'); }], {
-    skills: [dir], system: 'agenda-system-marker', effort: 'high', images: [{ path: file, name: 'pixel.png', type: 'image/png' }],
+    skills: [dir], system: 'sepio-system-marker', effort: 'high', images: [{ path: file, name: 'pixel.png', type: 'image/png' }],
   });
   const system = JSON.stringify(request.ctx.messages.filter((m) => m.role === 'system'));
-  for (const s of ['agenda-skill', 'Describe the notebook', 'agenda-system-marker', 'read']) assert.ok(system.includes(s), s);
+  for (const s of ['sepio-skill', 'Describe the notebook', 'sepio-system-marker', 'read']) assert.ok(system.includes(s), s);
   const user = request.ctx.messages.findLast((m) => m.role === 'user');
   assert.ok(user.content.some((b) => b.type === 'image' && b.data && b.mimeType === 'image/png'), JSON.stringify(user));
   assert.equal(request.opts.reasoning, 'high');

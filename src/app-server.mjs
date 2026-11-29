@@ -216,7 +216,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
   };
   // AI 做完或等你处理时提醒（桌面版弹系统通知，设置里可关）
   const notify = (space, body) => {
-    if (settings.get().notify) hooks.notify?.({ spaceId: space.id, title: space.data.title || 'Agenda', body });
+    if (settings.get().notify) hooks.notify?.({ spaceId: space.id, title: space.data.title || 'Sepio', body });
   };
   // 任务空间里需要提醒的状态：协调者先问你、计划待确认、子任务等验收 / 在问你 / 出错、任务做完。只提醒新出现的
   const taskAlerts = (space) => {
@@ -513,7 +513,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (method !== 'GET') return sendJson(res, 405, { error: tr('不支持此请求方法') });
       return serveStatic(res, p);
     }
-    if (!matchesSecret(req.headers['x-agenda-token'], apiToken) && !(method === 'GET' && hasReadCookie(req))) {
+    if (!matchesSecret(req.headers['x-sepio-token'], apiToken) && !(method === 'GET' && hasReadCookie(req))) {
       return sendJson(res, 401, { error: tr('未授权的请求') });
     }
     if (method !== 'GET') {
@@ -523,7 +523,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
 
     if (p.startsWith('/api/library/') && await handleLibraryRoute({ req, res, url, p, method, readJson, sendJson, roleLibrary, extensions, registry, language })) return;
     if (p === '/api/app' && method === 'GET') {
-      browserLocales = String(req.headers['x-agenda-languages'] || req.headers['accept-language'] || '')
+      browserLocales = String(req.headers['x-sepio-languages'] || req.headers['accept-language'] || '')
         .split(',').map((s) => s.split(';')[0].trim()).filter(Boolean);
       return sendJson(res, 200, { mock, desktop: !!hooks.desktop, platform: process.platform, dataDir, language: settings.get().language, locales: locales(), resolvedLanguage: language(),
         backedUpLegacy, legacyBackupDir: backedUpLegacy ? legacyBackupDir : null, quotaWarn: QUOTA_WARN });
@@ -800,7 +800,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     tryListen(port);
   });
   const actualPort = server.address().port;
-  const cookieName = `agenda_sid_${actualPort}`;
+  const cookieName = `sepio_sid_${actualPort}`;
 
   return {
     url: `http://localhost:${actualPort}`,

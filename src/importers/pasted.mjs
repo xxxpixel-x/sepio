@@ -1,4 +1,4 @@
-// 粘贴的文字和选择的文件：整理好的对话先放在内存里，选中用到时存进 Agenda 数据目录的 imports/ 下，
+// 粘贴的文字和选择的文件：整理好的对话先放在内存里，选中用到时存进 Sepio 数据目录的 imports/ 下，
 // 之后重新整理等还要再读。导入列表里不列出它们（每次都是重新粘贴或选择）。
 import { t as tr } from '../i18n.mjs';
 import { randomUUID } from 'node:crypto';

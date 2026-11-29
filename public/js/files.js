@@ -386,7 +386,7 @@ $('#filesBody').addEventListener('click', async (e) => {
       inp.setSelectionRange(0, inp.value.lastIndexOf('.'));
       inp.addEventListener('keydown', (ev) => {
         if (ev.isComposing || ev.keyCode === 229) return;
-        if (ev.key === 'Escape') { done = true; renderFilesBody(); }
+        if (ev.key === 'Escape') { ev.preventDefault(); done = true; renderFilesBody(); }
         if (ev.key === 'Enter') { ev.preventDefault(); done = true; createFile(inp.value); }
       });
       inp.addEventListener('blur', () => { if (!done) renderFilesBody(); });

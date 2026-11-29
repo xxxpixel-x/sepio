@@ -31,8 +31,21 @@ export function normalizeContextResponse(raw) {
     handoffs: list(m?.handoffs).filter(record).map((h) => ({
       at: count(h.at), reason: text(h.reason), summary: text(h.summary),
     })),
+    fill: record(m?.fill) && count(m.fill.window) ? { pct: count(m.fill.pct), estimated: m.fill.estimated === true } : null,
+    handoffPct: count(m?.handoffPct),
   }]));
-  return { recap, members };
+  return { recap, members, autoHandoffPct: normalizeAutoHandoffPct(raw?.autoHandoffPct) };
+}
+
+/** 成员自己的比例选项：跟随全局（''）、各档比例、不自动交接（0）。 */
+export function memberHandoffChoices(memberPct, globalPct, tr = t) {
+  const own = Number.isInteger(memberPct) ? memberPct : null;
+  const values = [...new Set([...AUTO_HANDOFF_PRESETS.filter(Boolean), ...(own ? [own] : [])])].sort((a, b) => a - b);
+  return [
+    { value: '', label: globalPct ? tr('跟随全局（{0}%）', [globalPct]) : tr('跟随全局（不自动交接）'), selected: own === null },
+    ...values.map((v) => ({ value: String(v), label: v + '%', selected: own === v })),
+    { value: '0', label: tr('不自动交接'), selected: own === 0 },
+  ];
 }
 
 export function computeBreakdownRows(breakdown, tr = t) {
@@ -150,7 +163,7 @@ export function formatMemorySources(source, tr = t) {
   return chips;
 }
 
-export const AUTO_HANDOFF_PRESETS = [0, 30, 40, 50, 60, 70, 80, 90];
+export const AUTO_HANDOFF_PRESETS = [0, 30, 35, 40, 45, 50, 55, 60, 70, 80, 90];
 export function normalizeAutoHandoffPct(value) {
   if (typeof value !== 'number' && !text(value).trim()) return 50;
   const n = Number(value);

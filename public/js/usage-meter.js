@@ -68,7 +68,7 @@ async function refresh() {
   paint();
 }
 
-window.addEventListener('agenda:context-updated', ({ detail }) => {
+window.addEventListener('sepio:context-updated', ({ detail }) => {
   if (detail?.spaceId !== spaceId || state.space?.id !== spaceId) return;
   clearTimeout(timer);
   refresh();

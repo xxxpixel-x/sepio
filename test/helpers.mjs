@@ -28,13 +28,13 @@ const tempRoots = [];
 nodeTest.after(() => {
   for (const root of tempRoots) {
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
-    assert.ok(path.basename(root).startsWith('agenda-test-'));
+    assert.ok(path.basename(root).startsWith('sepio-test-'));
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
 export function tempDir() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenda-test-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sepio-test-'));
   tempRoots.push(root);
   return root;
 }
@@ -42,7 +42,7 @@ export function tempDir() {
 export function apiRequest(server, route, method = 'GET', body, headers = {}) {
   return fetch(server.url + route, {
     method,
-    headers: { 'X-Agenda-Token': server.token, Origin: server.url, 'Content-Type': 'application/json', ...headers },
+    headers: { 'X-Sepio-Token': server.token, Origin: server.url, 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
 }

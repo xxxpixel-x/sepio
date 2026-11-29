@@ -1,5 +1,6 @@
 // 侧栏与主题
 import { currentPage, hasPage, openPage } from './pages.js';
+import { rightbarOpen, toggleRightbar } from './rightbar.js';
 import { onSlotsChange } from './slots.js';
 import { openDeleteSpaceModal, openNewSpaceModal } from './space-form.js';
 import { $, ICON, api, avatarHtml, emptyHtml, esc, load, plainPreview, relTime, state, store, toast, tr } from './util.js';
@@ -176,7 +177,13 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   setSideCollapsed(!$('#app').classList.contains('side-collapsed'));
 });
-$('#menuBtn').addEventListener('click', () => $('#app').classList.add('nav-open'));
-$('#scrim').addEventListener('click', () => $('#app').classList.remove('nav-open'));
+$('#menuBtn').addEventListener('click', () => {
+  if (rightbarOpen() && innerWidth <= 760) toggleRightbar(false);
+  $('#app').classList.add('nav-open');
+});
+$('#scrim').addEventListener('click', () => {
+  if ($('#app').classList.contains('nav-open')) $('#app').classList.remove('nav-open');
+  else if (rightbarOpen() && innerWidth <= 1180) toggleRightbar(false);
+});
 $('#sidebar').addEventListener('click', (e) => { if (e.target.closest('a, button')) $('#app').classList.remove('nav-open'); });
 

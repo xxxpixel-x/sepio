@@ -21,7 +21,7 @@ test('local HTTP service', { timeout: 30000 }, async (t) => {
         method,
         family: 4,
         headers: {
-          'X-Agenda-Token': server.token, Origin: server.url,
+          'X-Sepio-Token': server.token, Origin: server.url,
           ...(payload !== undefined ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}), ...headers,
         },
       }, (res) => {
@@ -52,7 +52,7 @@ test('local HTTP service', { timeout: 30000 }, async (t) => {
     const app = await read('/api/app');
     assert.equal(app.mock, true);
     assert.equal(app.platform, process.platform);
-    assert.match(await read('/'), /<title>Agenda<\/title>/);
+    assert.match(await read('/'), /<title>Sepio<\/title>/);
     const engines = await read('/api/engines');
     assert.ok(engines.length >= 3);
     assert.ok(engines.every((e) => e.status.ready));
@@ -60,7 +60,7 @@ test('local HTTP service', { timeout: 30000 }, async (t) => {
   });
 
   await t.test('rejects untrusted hosts, cross-site writes, bad content types and malformed JSON', async () => {
-    assert.equal((await request('/api/app', { headers: { Host: 'untrusted.example', 'X-Agenda-Token': 'invalid' } })).status, 403);
+    assert.equal((await request('/api/app', { headers: { Host: 'untrusted.example', 'X-Sepio-Token': 'invalid' } })).status, 403);
     assert.equal((await request('/api/settings', { method: 'PUT', body: {}, headers: { Origin: 'https://untrusted.example' } })).status, 403);
     assert.equal((await request('/api/settings', { method: 'PUT', raw: '{}', headers: { 'Content-Type': 'text/plain' } })).status, 415);
     assert.equal((await request('/api/settings', { method: 'PUT', raw: '{invalid' })).status, 400);

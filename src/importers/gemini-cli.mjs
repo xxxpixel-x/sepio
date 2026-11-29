@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EntryBuilder, readJsonl, relTo, brief, toTs, homeDir } from './common.mjs';
 
-// 对应的成员是 Gemini CLI；没装（Agenda 里没有这个类型）时只导入文字
+// 对应的成员是 Gemini CLI；没装（Sepio 里没有这个类型）时只导入文字
 export const meta = { id: 'gemini-cli', label: 'Gemini CLI', engine: 'gemini-cli' };
 
 const ROOT = () => homeDir('.gemini', 'tmp');

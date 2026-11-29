@@ -12,6 +12,8 @@ export const meta = {
   freeModel: true, efforts: [],
   get capabilities() { return tr('通过 ACP 协议读写共享文件、运行命令'); },
   approvals: true, usage: { tokens: true, context: false, quota: false },
+  // 长会话：对方声明 loadSession 时才续接（runTurn 只在这时返回会话 ID）；会话存在对方软件里
+  resume: true,
 };
 
 export function splitArgs(input) {
@@ -91,7 +93,7 @@ const runtimeUnverified = new Set();
 const initParams = {
   protocolVersion: 1,
   clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-  clientInfo: { name: 'agenda', title: 'Agenda', version: '1' },
+  clientInfo: { name: 'sepio', title: 'Sepio', version: '1' },
 };
 const rpc = (fields) => ({ jsonrpc: '2.0', ...fields });
 const methodMissing = () => ({ code: -32601, message: tr('这里不支持这个请求') });
@@ -288,7 +290,7 @@ export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(),
   const resolved = resolveCommand(acp.command, acp.args);
   if (!resolved) throw new Error(tr('找不到启动命令：{0}', [acp.command]));
   const tools = new Map(), mutations = new Set(), permissions = new Set();
-  let text = '', activeSessionId, prompting = false, declaredPermissions;
+  let text = '', activeSessionId, prompting = false, declaredPermissions, canLoad = false, resumed = false;
   function append(chunk) {
     if (chunk) { text += chunk; onDelta?.(chunk); }
   }
@@ -327,12 +329,18 @@ export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(),
     cwd, signal, idleMs, onRaw, onUpdate, onPermission, cancelSession: () => activeSessionId,
   }, async (init, request) => {
     declaredPermissions = supportsPermissions(init);
+    canLoad = !!capabilitiesOf(init).loadSession;
     const params = { cwd: path.resolve(cwd), mcpServers: [] };
-    if (sessionId && capabilitiesOf(init).loadSession) {
+    if (sessionId) {
+      // 接不上就让调用方改发完整上下文开新会话，不能在空会话里只发新消息
+      if (!canLoad) throw Object.assign(new Error(tr('这个 ACP 不支持续接会话')), { resumeFailed: true });
       try {
         const session = await request('session/load', { ...params, sessionId });
         activeSessionId = session?.sessionId || sessionId;
-      } catch { /* The previous session may have expired. Open a new one. */ }
+        resumed = true;
+      } catch (err) {
+        throw Object.assign(new Error(tr('ACP 接不上上次的会话：{0}', [brief(err.message || '', 200)])), { resumeFailed: true });
+      }
     }
     if (!activeSessionId) {
       const session = await request('session/new', { ...params, ...(model ? { model } : {}) });
@@ -345,7 +353,7 @@ export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(),
     }
     prompting = true;
     const res = await request('session/prompt', {
-      sessionId: activeSessionId, prompt: [{ type: 'text', text: system ? system + '\n\n' + prompt : prompt }], _meta: { access },
+      sessionId: activeSessionId, prompt: [{ type: 'text', text: system && !resumed ? system + '\n\n' + prompt : prompt }], _meta: { access },
     }, 0); // The idle timer covers the prompt, and pauses during approval.
     prompting = false;
     if (!text) append(contentText(res?.text || res?.output));
@@ -361,5 +369,6 @@ export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(),
   if (!text.trim()) throw new Error(tr('ACP 没有返回文字：{0}', [brief(stderr || value?.stopReason || 'session/prompt', 300)]));
   const u = value?.usage;
   const usage = u && usageOf({ ...u, input: u.input ?? u.inputTokens, output: u.output ?? u.outputTokens });
-  return { text, sessionId: activeSessionId, ...(usage ? { usage } : {}), ...(unverifiedPermissions ? { unverifiedPermissions } : {}) };
+  // 只有能续接的 ACP 才交出会话 ID；不能续接的，调用方每轮照旧发完整上下文
+  return { text, ...(canLoad ? { sessionId: activeSessionId } : {}), ...(usage ? { usage } : {}), ...(unverifiedPermissions ? { unverifiedPermissions } : {}) };
 }

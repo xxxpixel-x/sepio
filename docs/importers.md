@@ -1,6 +1,6 @@
 # 导入来源：现状与如何新增
 
-Agenda 能把别的 AI 软件里的对话导进空间。每个软件对应 `src/importers/` 下的一个**读取模块**；没有读取模块的软件，用户可以把对话粘贴进来，或者选择导出的文件。
+Sepio 能把别的 AI 软件里的对话导进空间。每个软件对应 `src/importers/` 下的一个**读取模块**；没有读取模块的软件，用户可以把对话粘贴进来，或者选择导出的文件。
 
 ## 现在支持的
 
@@ -36,7 +36,7 @@ Agenda 能把别的 AI 软件里的对话导进空间。每个软件对应 `src/
 
 ```js
 export const meta = { id: 'myapp', label: 'MyApp', engine: null };
-// engine：Agenda 里对应的 AI 类型（src/engines 里的 id），导入时会让这个成员“认领”这段对话；
+// engine：Sepio 里对应的 AI 类型（src/engines 里的 id），导入时会让这个成员“认领”这段对话；
 //         没有对应的写 null，只导入文字。
 
 export function list() {

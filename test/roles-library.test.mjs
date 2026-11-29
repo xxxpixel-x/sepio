@@ -113,7 +113,7 @@ test('Markdown sharing uses an allowlist, previews without writes and imports se
   const member = {name:'A reviewer',engine:'codex',persona:'## Role: not another member\n\nReview this.',skills:['code-review'],mcp:['fetch'],...extra};
   const team = lib.createTeam({name:'Desk',members:[member,{roleId:'editor'}],coordinatorIndex:1,...extra});
   const md = lib.exportTeamMarkdown(team.id,'en');
-  assert.match(md,/agenda_export: team/); assert.match(md,/## Role: A reviewer/); assert.doesNotMatch(md,/FORBIDDEN/);
+  assert.match(md,/sepio_export: team/); assert.match(md,/## Role: A reviewer/); assert.doesNotMatch(md,/FORBIDDEN/);
   const malicious = md.replaceAll('---\nid:', '---\nheaders: {"authorization":"FORBIDDEN"}\nid:').replace('version: 1','version: 1\naccess: full\nmessages: ["FORBIDDEN"]');
   const before = fs.readFileSync(file('index.json'),'utf8');
   const p = lib.previewImportMarkdown(malicious);
@@ -209,7 +209,7 @@ test('library HTTP CRUD, export, import and settings language change through nor
   const team = await api('teams','POST',{name:'Fixture team',roleIds:[role.id]},201);
   await api('teams/' + team.id,'PATCH',{name:'Changed'});
   await api('teams/web-dev','PATCH',{name:'Custom'}); await api('teams/web-dev/reset','POST',{});
-  assert.match(await api('teams/' + team.id + '/export'),/agenda_export: team/);
+  assert.match(await api('teams/' + team.id + '/export'),/sepio_export: team/);
   await api('teams/' + team.id,'DELETE',{}); await api('roles/' + role.id,'DELETE',{});
   await api('roles/' + role.id,'GET',undefined,404);
 });

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Agenda</title>
-  <link rel="icon" href="/brand/agenda.svg" type="image/svg+xml">
+  <title>Sepio</title>
+  <link rel="icon" href="/brand/sepio.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/tokens.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/css/schedules.css">
@@ -18,8 +18,8 @@
     <!-- 左：空间列表 -->
     <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <img class="brand-mark" src="/brand/agenda.svg" alt="">
-        <span>Agenda</span>
+        <img class="brand-mark" src="/brand/sepio.svg" alt="">
+        <span>Sepio</span>
         <span class="mock-tag" id="mockTag" hidden data-i18n="演示模式">演示模式</span>
         <button class="icon-btn side-toggle" id="sideCollapseBtn" type="button"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
       </div>
@@ -37,12 +37,12 @@
       <button class="icon-btn side-expand" id="sideExpandBtn" type="button"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
       <div class="mobile-bar">
         <button class="icon-btn" id="menuBtn" aria-label="打开侧栏" data-i18n-aria-label="打开侧栏"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-        <span class="mobile-title" id="mobileTitle">Agenda</span>
+        <span class="mobile-title" id="mobileTitle">Sepio</span>
       </div>
 
       <section class="welcome" id="welcomeView" hidden>
         <div class="welcome-inner">
-          <div class="welcome-art" id="welcomeArt" aria-hidden="true"><img class="welcome-mark" src="/brand/agenda-welcome.svg" alt=""></div>
+          <div class="welcome-art" id="welcomeArt" aria-hidden="true"><img class="welcome-mark" src="/brand/sepio-welcome.svg" alt=""></div>
           <h1 data-i18n="让几个 AI 在同一个空间里一起想、一起写">让几个 AI 在同一个空间里一起想、一起写</h1>
           <div class="welcome-kinds">
             <button class="kind-card" type="button" data-act="new" data-kind="chat">
@@ -74,6 +74,7 @@
         <footer class="composer" id="composer">
           <div class="select-bar" id="selectBar" hidden></div>
           <div class="ended-bar" id="endedBar" hidden></div>
+          <div class="chat-bar" id="chatBar" hidden></div>
           <div class="composer-box">
             <div class="attachment-cards" id="attachmentCards" hidden></div>
             <textarea id="input" rows="1" placeholder="说点什么，@名字 点名" data-i18n-placeholder="说点什么，@名字 点名"></textarea>
@@ -89,6 +90,7 @@
     <aside class="rightbar" id="rightbar" hidden>
       <header class="rb-head">
         <div class="rb-tabs" id="rbTabs" role="tablist"></div>
+        <button class="rb-tab rb-more" id="rbMoreBtn" type="button" aria-haspopup="menu" aria-expanded="false" hidden></button>
         <button class="icon-btn" id="rbClose" type="button"></button>
       </header>
       <div class="rb-body" id="filesBody" role="tabpanel"></div>
@@ -101,6 +103,8 @@
     <button type="button" role="menuitem" data-space-archive hidden></button>
     <button type="button" role="menuitem" data-i18n="删除空间">删除空间</button>
   </div>
+  <div class="space-menu plain" id="spaceMoreMenu" role="menu" aria-label="更多操作" data-i18n-aria-label="更多操作" hidden></div>
+  <div class="space-menu plain rb-more-menu" id="rbMoreMenu" role="menu" aria-label="更多面板" data-i18n-aria-label="更多面板" hidden></div>
   <div class="space-menu plain" id="fileMenu" role="menu" aria-label="文件操作" data-i18n-aria-label="文件操作" hidden>
     <button type="button" role="menuitem" data-file-action="reveal"></button>
     <button type="button" role="menuitem" data-file-action="open" data-i18n="用默认程序打开">用默认程序打开</button>

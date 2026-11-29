@@ -1,4 +1,4 @@
-/* Agenda 界面样式。颜色、字号、间距等变量在 css/tokens.css，这里只用变量。 */
+/* Sepio 界面样式。颜色、字号、间距等变量在 css/tokens.css，这里只用变量。 */
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
@@ -80,10 +80,10 @@ svg { flex: none; }
 /* ---------- buttons & fields ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 var(--sp-3);
-  border-radius: var(--r-md); border: 1px solid var(--border); background: var(--panel); cursor: pointer; white-space: nowrap;
+  border-radius: var(--r-md); border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; white-space: nowrap; text-decoration: none;
   font-weight: 500; font-size: var(--fs-sm); transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
-.btn:hover { background: var(--panel-2); border-color: var(--border-strong); }
+.btn:hover { background: var(--panel-2); border-color: var(--border-strong); text-decoration: none; }
 .btn:active:not(:disabled) { transform: scale(.98); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
@@ -104,7 +104,7 @@ svg { flex: none; }
 .icon-btn:hover { background: var(--hover); color: var(--text); }
 .icon-btn:disabled { opacity: .4; cursor: default; background: transparent; }
 .icon-btn.on { background: var(--accent-weak); color: var(--text); }
-input[type="text"], input[type="password"], input[type="number"], input:not([type]), select, textarea {
+input[type="text"], input[type="password"], input[type="number"], input[type="search"], input:not([type]), select, textarea {
   width: 100%; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--panel); padding: 6px 10px; outline: none;
   transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
@@ -244,6 +244,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 /* AI 还没开始说话：粒子占位，旁边是它正在做的事 */
 .think { display: flex; align-items: center; gap: var(--sp-3); height: 28px; color: var(--muted); font-size: var(--fs-sm); }
 .think-art { position: relative; width: 96px; height: 24px; flex: none; }
+.think-art:not(.particles-on) { display: none; }
 .think-art canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .think-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
@@ -292,6 +293,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 
 /* composer：一张卡片，发送键在里面 */
 .composer { background: var(--bg); padding: var(--sp-2) var(--sp-6) var(--sp-5); flex: none; }
+.chat-bar {
+  display: flex; align-items: center; gap: var(--sp-2); max-width: calc(var(--col) + 36px); margin: 0 auto var(--sp-2);
+  padding: 0 var(--sp-2); min-height: 28px; font-size: var(--fs-xs); color: var(--muted);
+}
+.cb-queue { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cb-actions { display: flex; align-items: center; gap: var(--sp-1); margin-left: auto; flex: none; }
 .composer-box {
   display: flex; gap: var(--sp-2); align-items: flex-end; max-width: calc(var(--col) + 36px); margin: 0 auto; padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
   background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-xl);
@@ -342,14 +349,16 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 
 /* ---------- 右侧栏：顶部切换面板，一次看一个 ---------- */
 .rightbar { width: 400px; display: flex; flex-direction: column; background: var(--side); border-left: 1px solid var(--border); min-height: 0; }
-.rb-head { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--bar-h); padding: 0 var(--sp-2) 0 var(--sp-3); flex: none; }
-.rb-tabs { flex: 1; min-width: 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.rb-head { display: flex; align-items: center; gap: var(--sp-1); min-height: var(--bar-h); padding: 0 var(--sp-2) 0 var(--sp-3); flex: none; }
+.rb-tabs { flex: 1; min-width: 0; display: flex; gap: 2px; overflow: hidden; }
 .rb-tab {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-md); background: transparent;
   color: var(--text-2); font-size: var(--fs-sm); white-space: nowrap; cursor: pointer; transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .rb-tab:hover { background: var(--hover); color: var(--text); }
 .rb-tab.active { background: var(--accent-weak); color: var(--text); }
+.rb-more { flex: none; gap: 4px; padding: 0 var(--sp-2); }
+.rb-more-menu .rb-more-item { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
 .rb-count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .rb-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--signal-dot); }
 .rb-body { flex: 1; overflow: auto; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
@@ -475,6 +484,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 /* ---------- responsive ---------- */
 @media (max-width: 1180px) {
   .rightbar { position: fixed; right: 0; top: 0; bottom: 0; z-index: 35; box-shadow: var(--shadow); width: min(400px, 100vw); }
+  .app.rb-open .scrim { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 30; }
 }
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; }
@@ -624,7 +634,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .kind-card[data-kind="task"] .kind-icon, .kind-opt:has(input[value="task"]) .ko-icon { --tile: var(--butter); }
 .ko-icon { display: inline-flex; width: 28px; height: 28px; border-radius: var(--r-md); margin-top: 0; background: color-mix(in srgb, var(--tile, var(--mint)) 30%, var(--panel)); color: color-mix(in srgb, var(--tile, var(--mint)) 30%, var(--text)); align-items: center; justify-content: center; flex: none; }
 
-/* Agenda 的小脸：空状态、它自己在忙 */
+/* Sepio 的小脸：空状态、它自己在忙 */
 .mascot { display: block; flex: none; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); }
 .empty-list.empty { padding: var(--sp-8) var(--sp-3); text-align: center; }
@@ -912,6 +922,9 @@ button.tref:hover { text-decoration: underline; text-underline-offset: 3px; }
   .conn-detail { padding-left: var(--sp-4); }
 }
 .plan-card .field, .criteria, .verify-item { margin-block: var(--sp-2); }
+.criteria > b { display: block; font-size: var(--fs-xs); font-weight: 500; color: var(--muted); margin-bottom: var(--sp-1); }
+.rb-body > .criteria { margin: 0; padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--border); }
+.rb-body > .criteria .assume { margin: 0; }
 .plan-card .field, .plan-card[data-stop] { display: grid; gap: var(--sp-2); }
 .plan-card code, .attempt code, .verify-item { overflow-wrap: anywhere; }
 .role-fields, .dispute-item { display: grid; gap: var(--sp-2); }

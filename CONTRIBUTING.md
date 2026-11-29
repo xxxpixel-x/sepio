@@ -4,12 +4,12 @@
 
 ## 本地开发
 
-1. 安装 Node.js 22.12.0 或以上，以及 Git。
+1. 安装 Node.js 22.19.0 或以上，以及 Git。
 2. 克隆仓库，执行 `npm ci`。
 3. 用 `npm run mock` 体验不需要账号的演示模式，或用 `npm start` 接入本机 AI。
 4. 修改后执行 `npm run verify`；涉及界面时，手动检查相应操作。
 
-模块分工和测试范围见 [开发说明](docs/development.md)。想让 Agenda 能导入某个 AI 软件的对话，见 [导入来源与新增方法](docs/importers.md)。
+模块分工和测试范围见 [开发说明](docs/development.md)。想让 Sepio 能导入某个 AI 软件的对话，见 [导入来源与新增方法](docs/importers.md)。
 
 ## 改动约定
 
@@ -19,6 +19,7 @@
 - 新增依赖时同时更新 `package.json` 和 `package-lock.json`，说明引入原因。
 - 用户可见行为变化时，同步更新 README 或使用指南。
 - 一个 PR 聚焦一个问题，说明改前、改后和验证结果。真实 AI 没有实测时请明确写出。
+- 欢迎帮忙实测这些还只在 Windows 上验证过、或完全没实测的部分：Claude Code 长会话放在 Sepio 数据目录（`CLAUDE_CONFIG_DIR` 做法）在 macOS / Linux 上是否可用；“设置 → 自定义 AI”里 Cursor、Antigravity、CodeBuddy、Trae、ZCode 预设的启动命令和续接会话（`session/load`）。预设在 `public/js/settings/connections.js` 的 `ACP_PRESETS`，改命令或新增一家只需改这一处。
 
 ## Adding a language / translations
 

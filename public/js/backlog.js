@@ -25,12 +25,14 @@ function row(item, sp, checked) {
   const id = esc(item.id), open = item.status === 'open', edit = (open || item.status === 'next') && !sp.archived;
   const round = item.roundId && sp.runs?.findIndex(r => r.id === item.roundId);
   const info = [sourceText(item), label[item.status], round >= 0 && tr('第 {0} 轮', [round + 1])].filter(Boolean).join(' · ');
+  const discuss = discussButton('ideaId', item.id);
+  const actions = (edit ? `<button type="button" class="btn sm" data-idea="next" ${open ? '' : 'disabled'}>${tr('下一轮做')}</button>
+      <button type="button" class="btn sm" data-idea="now" ${sp.run?.closed ? 'disabled' : ''}>${tr('加进这一轮')}</button>
+      <button type="button" class="btn sm ghost" data-idea="drop">${tr('不做')}</button>` : '') + discuss;
   return `<article class="idea-row" data-idea-id="${id}" tabindex="-1">
     <label>${edit && open ? `<input type="checkbox" data-idea-check value="${id}" ${checked.has(item.id) ? 'checked' : ''}>` : ''}<span>${esc(item.text)}</span></label>
     <small class="hint">${esc(info)}</small>
-    ${edit ? `<div class="idea-actions"><button type="button" class="btn sm" data-idea="next" ${open ? '' : 'disabled'}>${tr('下一轮做')}</button>
-      <button type="button" class="btn sm" data-idea="now" ${sp.run?.closed ? 'disabled' : ''}>${tr('加进这一轮')}</button>
-      <button type="button" class="btn sm ghost" data-idea="drop">${tr('不做')}</button></div>` : ''}${discussButton('ideaId', item.id)}</article>`;
+    ${actions ? `<div class="idea-actions">${actions}</div>` : ''}</article>`;
 }
 
 const selected = root => $$('[data-idea-check]:checked', root).map(el => el.value);

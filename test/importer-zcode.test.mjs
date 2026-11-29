@@ -6,7 +6,7 @@ import path from 'node:path';
 import { homeDir, appDataDir } from '../src/importers/common.mjs';
 import { meta, list, read } from '../src/importers/zcode.mjs';
 
-// Node 22.13 以下没有 node:sqlite（Agenda 运行在 Electron 自带的 Node 24 上，不受影响），这时跳过
+// Node 22.13 以下没有 node:sqlite（Sepio 运行在 Electron 自带的 Node 24 上，不受影响），这时跳过
 const sqlite = await import('node:sqlite').catch(() => null);
 const test = sqlite ? nodeTest : nodeTest.skip;
 const { DatabaseSync } = sqlite || {};
@@ -15,7 +15,7 @@ const TIME = 1800000000000;
 
 // 所有内容均为自造；先导入模块，再改环境变量，验证路径没有在模块顶层缓存。
 function fixture(t, { create = true, sequence = true, desktop = true } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agenda-zcode-test-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sepio-zcode-test-'));
   const saved = {};
   const handles = [];
   for (const name of ['USERPROFILE', 'HOME', 'APPDATA', 'XDG_CONFIG_HOME']) {
@@ -29,7 +29,7 @@ function fixture(t, { create = true, sequence = true, desktop = true } = {}) {
       else process.env[name] = value;
     }
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
-    assert.ok(path.basename(root).startsWith('agenda-zcode-test-'));
+    assert.ok(path.basename(root).startsWith('sepio-zcode-test-'));
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const file = homeDir('.zcode', 'cli', 'db', 'db.sqlite');

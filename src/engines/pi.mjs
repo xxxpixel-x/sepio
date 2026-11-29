@@ -1,4 +1,4 @@
-// Agenda 内嵌的 pi：模型、会话、权限和资源都由当前空间提供。
+// Sepio 内嵌的 pi：模型、会话、权限和资源都由当前空间提供。
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { t as tr } from '../i18n.mjs';

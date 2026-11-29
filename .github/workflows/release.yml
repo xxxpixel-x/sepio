@@ -72,5 +72,5 @@ jobs:
           merge-multiple: true
       - name: Upload to release
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Agenda $TAG" --generate-notes --verify-tag
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Sepio $TAG" --generate-notes --verify-tag
           gh release upload "$TAG" dist/* --clobber

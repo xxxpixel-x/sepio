@@ -28,10 +28,10 @@ const THEMES = ['system', 'light', 'dark'];
 const readUi = () => { try { return JSON.parse(fs.readFileSync(UI_FILE, 'utf8')); } catch { return {}; } };
 const windowBg = () => (nativeTheme.shouldUseDarkColors ? '#262624' : '#faf9f7');
 
-// 窗口其实由 electron.exe 打开。给它自己的应用身份和图标，任务栏才显示 Agenda，固定到任务栏后也从 Agenda.exe 重新打开
-const APP_ID = 'Agenda.Desktop';
+// 窗口其实由 electron.exe 打开。给它自己的应用身份和图标，任务栏才显示 Sepio，固定到任务栏后也从 Sepio.exe 重新打开
+const APP_ID = 'Sepio.Desktop';
 const ICON = path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png');
-const LAUNCHER = path.join(ROOT, 'Agenda.exe');
+const LAUNCHER = path.join(ROOT, 'Sepio.exe');
 if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 
 if (!app.requestSingleInstanceLock()) {
@@ -43,7 +43,7 @@ let srv = null;
 let i18n;
 let currentLanguage;
 const locales = () => app.getPreferredSystemLanguages?.()?.length ? app.getPreferredSystemLanguages() : [app.getLocale()];
-const tr = (key, vars) => i18n ? i18n.t(key, vars, currentLanguage?.() || i18n.resolveLanguage('system', locales())) : 'Agenda failed to start';
+const tr = (key, vars) => i18n ? i18n.t(key, vars, currentLanguage?.() || i18n.resolveLanguage('system', locales())) : 'Sepio failed to start';
 
 async function createWindow(url) {
   win = new BrowserWindow({
@@ -51,7 +51,7 @@ async function createWindow(url) {
     height: 900,
     minWidth: 900,
     minHeight: 560,
-    title: 'Agenda',
+    title: 'Sepio',
     icon: ICON,
     backgroundColor: windowBg(),
     autoHideMenuBar: true,
@@ -66,7 +66,7 @@ async function createWindow(url) {
     win.setAppDetails({
       appId: APP_ID,
       appIconPath: ICON,
-      relaunchDisplayName: 'Agenda',
+      relaunchDisplayName: 'Sepio',
       ...(fs.existsSync(LAUNCHER) ? { relaunchCommand: `"${LAUNCHER}"` } : {}),
     });
   }
@@ -117,7 +117,7 @@ let keepInTray = false;
 let quitting = false;
 function trayMenu() {
   tray?.setContextMenu(Menu.buildFromTemplate([
-    { label: tr('打开 Agenda'), click: showWindow },
+    { label: tr('打开 Sepio'), click: showWindow },
     { label: tr('退出'), click: () => { quitting = true; app.quit(); } },
   ]));
 }
@@ -127,7 +127,7 @@ function setTray(on) {
     // Windows 用 ico（系统自己挑合适的尺寸）；macOS 菜单栏和 Linux 托盘要小图
     const icon = nativeImage.createFromPath(ICON);
     tray = new Tray(process.platform === 'win32' ? icon : icon.resize({ width: process.platform === 'darwin' ? 18 : 24 }));
-    tray.setToolTip('Agenda');
+    tray.setToolTip('Sepio');
     tray.on('click', showWindow);
     trayMenu();
   } else if (!on && tray && win?.isVisible()) {
@@ -139,7 +139,7 @@ function setTray(on) {
 // 第一次缩到托盘时提示一次
 function trayNotice() {
   if (readUi().trayNotice || !Notification.isSupported()) return;
-  const n = new Notification({ title: tr('Agenda 还在后台运行'), body: tr('设了定时任务，关掉窗口后会照常运行。从托盘图标可以打开或退出。'), icon: ICON });
+  const n = new Notification({ title: tr('Sepio 还在后台运行'), body: tr('设了定时任务，关掉窗口后会照常运行。从托盘图标可以打开或退出。'), icon: ICON });
   notices.add(n);
   n.on('click', showWindow);
   n.on('close', () => notices.delete(n));
@@ -215,10 +215,10 @@ app.whenReady().then(async () => {
     try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(UI_FILE, JSON.stringify({ ...readUi(), theme: t })); } catch { /* 记不住也不影响使用 */ }
   });
 
-  console.log(tr('Agenda 桌面版已启动：{0}', [srv.url]));
+  console.log(tr('Sepio 桌面版已启动：{0}', [srv.url]));
   await createWindow(srv.url);
 }).catch((e) => {
-  dialog.showErrorBox(tr('Agenda 启动失败'), String(e?.stack || e));
+  dialog.showErrorBox(tr('Sepio 启动失败'), String(e?.stack || e));
   app.quit();
 });
 

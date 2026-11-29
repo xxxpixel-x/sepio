@@ -17,7 +17,7 @@ async function turnModel(runtime, { provider, conn, model, effort }) {
     return model ? runtime.getModel(native.id, model) : runtime.getModels(native.id)[0];
   }
   const id = model || conn.model;
-  const source = `agenda-${conn.id}`;
+  const source = `sepio-${conn.id}`;
   runtime.registerProvider(source, {
     baseUrl: conn.baseUrl.trim(), api: 'openai-completions',
     models: [{
@@ -44,7 +44,7 @@ async function mcpExtension(mcp, agentDir) {
   const { FileAuthStorageBackend } = await import(sdkFile('./core/auth-storage.js'));
   const backend = new FileAuthStorageBackend(path.join(agentDir, 'mcp-auth.json'));
   const servers = Object.entries(mcp).map(([name, config]) => ({
-    name, config: { ...config, exposure: 'direct' }, scope: 'extension', source: 'Agenda',
+    name, config: { ...config, exposure: 'direct' }, scope: 'extension', source: 'Sepio',
   }));
   return pi.createMcpExtension({
     loadConfig: () => ({ servers, errors: [], autoEnableCodemode: false }),

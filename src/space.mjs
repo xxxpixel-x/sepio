@@ -29,6 +29,7 @@ import { normalizeMembers } from './members.mjs';
 import { createMemoryService, messagesSince } from './memory/service.mjs';
 
 import { handoffSystem, handoffPrompt, budgetFor, contextWindowFor } from './context.mjs';
+import { sessionFill, effectiveHandoffPct, reachedHandoff, validHandoffPct } from './session-fill.mjs';
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const clampInt = (v, lo, hi, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
@@ -275,6 +276,7 @@ export class Space extends EventEmitter {
       ...this.contextHost(),
       get recap() { return space.data.recap; },
       rollover: (seq) => space.rollover(seq),
+      handoffPct: (member) => effectiveHandoffPct(member, space.getAutoHandoffPct()),
       waitHandoff: (id) => space.handoffJobs.get(id)?.catch(() => {}) || (space.data.pendingConfigHandoffs?.[id]
         ? space.handoffMember(id, 'config_changed', space.data.pendingConfigHandoffs[id]) : null),
       get registry() { return space.registry; },
@@ -582,12 +584,23 @@ export class Space extends EventEmitter {
     }
   }
 
-  /** 换某个成员的型号 / 思考档位：讨论进行中也可以，下一次发言生效。 */
+  /**
+   * 换某个成员的型号 / 思考档位：讨论进行中也可以，下一次发言生效。
+   * handoffPct：这个成员的自动交接比例（0 = 不自动交接，null = 跟随全局），不会换新会话。
+   */
   updateMember(memberId, patch = {}) {
     this.assertUnarchived();
     const i = this.data.members.findIndex((m) => m.id === memberId);
     if (i < 0) throw new Error(tr('没有这个成员'));
-    const next = this.data.members.map((m, k) => (k === i ? { ...m, model: patch.model ?? m.model, effort: patch.effort ?? m.effort } : m));
+    if ('handoffPct' in patch && patch.handoffPct !== null && !validHandoffPct(patch.handoffPct)) {
+      throw new Error(tr('自动交接阈值必须是 0（关闭）或 10 到 95 之间的整数'));
+    }
+    const next = this.data.members.map((m, k) => {
+      if (k !== i) return m;
+      const { handoffPct, ...rest } = m;
+      const pct = 'handoffPct' in patch ? patch.handoffPct : handoffPct;
+      return { ...rest, model: patch.model ?? m.model, effort: patch.effort ?? m.effort, ...(pct != null ? { handoffPct: pct } : {}) };
+    });
     const previous = this.data.members;
     this.data.members = normalizeMembers(next, this.registry.list());
     this.resetChangedSessions(previous, this.data.access);
@@ -888,6 +901,7 @@ export class Space extends EventEmitter {
   sessionMode(m) { return !this.isTask && (this.chat.longSession(m) || !!this.data.memberState[m.id]?.importId); }
 
   contextView() {
+    const global = this.getAutoHandoffPct();
     const members = Object.fromEntries(this.data.members.map((m) => {
       const session = this.sessionMode(m);
       const running = this.memberBusy(m.id) || this.handoffing.has(m.id);
@@ -895,22 +909,28 @@ export class Space extends EventEmitter {
       const tokenBudget = budgetFor(contextWindowFor(m, this.contextOptions(m)));
       const breakdown = saved?.breakdown ?? (this.run ? this.run.previewContext(m, tokenBudget) : this.chat.buildContext(m, { tokenBudget })).breakdown;
       return [m.id, { mode: session ? 'session' : 'stateless', lastTurnAt: saved?.lastTurnAt || 0,
-        canHandoff: session && !running, running, breakdown, handoffs: this.data.handoffs[m.id] || [] }];
+        canHandoff: session && !running, running, breakdown, handoffs: this.data.handoffs[m.id] || [],
+        ...(session ? { fill: this.memberFill(m), handoffPct: effectiveHandoffPct(m, global) } : {}) }];
     }));
-    return { recap: this.recapView(), members };
+    return { recap: this.recapView(), members, autoHandoffPct: global };
   }
 
   getAutoHandoffPct() { return this.registry.settings?.get()?.autoHandoffPct ?? 50; }
 
+  /** 这个成员当前长会话占了多少上下文（没有会话时为 null）。 */
+  memberFill(member) {
+    const state = this.data.memberState[member.id];
+    if (!state?.sessionId) return null;
+    const usage = this.data.messages.findLast((m) => m.kind === 'ai' && m.memberId === member.id)?.usage;
+    return sessionFill(member, { usage, estimate: state.est, options: this.contextOptions(member) });
+  }
+
   autoHandoff() {
-    const pct = this.getAutoHandoffPct();
-    if (!pct || this.running || this.isTask || this.deleting || this.closing) return;
+    const global = this.getAutoHandoffPct();
+    if (this.running || this.isTask || this.deleting || this.closing) return;
     for (const member of this.data.members) {
-      if (!this.sessionMode(member) || !this.data.memberState[member.id]?.sessionId) continue;
-      const usage = this.data.messages.findLast((m) => m.kind === 'ai' && m.memberId === member.id)?.usage;
-      if (usage?.contextUsed > 0 && usage.contextWindow > 0 && usage.contextUsed * 100 >= pct * usage.contextWindow) {
-        this.handoffMember(member.id, 'auto');
-      }
+      if (!this.sessionMode(member)) continue;
+      if (reachedHandoff(this.memberFill(member), effectiveHandoffPct(member, global))) this.handoffMember(member.id, 'auto');
     }
   }
 

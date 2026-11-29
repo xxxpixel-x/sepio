@@ -71,6 +71,17 @@ test('codex usage subtracts cached input, and app-server adds context window and
   });
   assert.deepEqual(codex.appServerUsage(null, limits), { quota: { usedPct: 32, resetsAt: 1795448194000 } });
   assert.equal(codex.appServerUsage(null, null), undefined);
+  // 续接的会话：total 含以前几轮，减去这一轮开始前的合计
+  const first = {
+    total: { inputTokens: 30000, cachedInputTokens: 20000, cacheWriteInputTokens: 0, outputTokens: 105 },
+    last: { inputTokens: 13492, cachedInputTokens: 8864, cacheWriteInputTokens: 0, outputTokens: 100 },
+  };
+  const base = codex.tokensBefore(first);
+  assert.deepEqual(base, { inputTokens: 16508, cachedInputTokens: 11136, cacheWriteInputTokens: 0, outputTokens: 5 });
+  assert.deepEqual(codex.appServerUsage({ ...first, modelContextWindow: 475000 }, null, base), {
+    input: 4628, output: 100, cacheRead: 8864, cacheWrite: 0, contextUsed: 13592, contextWindow: 475000,
+  });
+  assert.equal(codex.tokensBefore(null), null);
 });
 
 test('deepseek harness, gemini and openai-compatible usage map to the shared shape', () => {

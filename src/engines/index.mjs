@@ -95,7 +95,7 @@ const ENGINES = [
     options: (s, id) => ({ conn: providerOf(s, id.slice(OPENAI_PREFIX.length)) }),
   },
   {
-    // 内嵌的 pi：打包在 Agenda 里，模型来源是设置里的某个 API 接口
+    // 内嵌的 pi：打包在 Sepio 里，模型来源是设置里的某个 API 接口
     module: pi,
     builtin: true,
     owns: (id) => id === pi.meta.id,

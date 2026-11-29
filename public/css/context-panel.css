@@ -18,6 +18,8 @@
 .ctx-card header { justify-content: space-between; }
 .ctx-card h3 { font-size: var(--fs-md); font-weight: 600; margin: 0; }
 .ctx-card .hint { margin: var(--sp-2) 0 0; }
+.ctx-handoff-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.ctx-auto { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text-2); white-space: nowrap; }
 .ctx-bar { display: flex; overflow: hidden; height: var(--sp-2); margin: var(--sp-3) 0; border-radius: var(--r-xl); }
 .seg-system { background: var(--text-2); }
 .seg-memory { background: var(--brand-text); }

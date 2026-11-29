@@ -8,8 +8,8 @@ import { tempDir, testInChinese as test, until } from './helpers.mjs';
 test('检查子进程只移除凭据类变量，保留 PATH 和自定义工具链环境', async t => {
   const cwd = tempDir();
   const hidden = ['FAKE_API_KEY', 'fixture_aPiKeY', 'Fixture_ToKen', 'FIXTURE_SECRET_FILE', 'fixture_password',
-    'fixture_ACCESS_KEY_ID', 'AWS_AGENDA_FIXTURE', 'AZURE_AGENDA_FIXTURE_SECRET', 'AGENDA_FIXTURE_TOKEN'];
-  const normal = 'AGENDA_FIXTURE_TOOLCHAIN';
+    'fixture_ACCESS_KEY_ID', 'AWS_SEPIO_FIXTURE', 'AZURE_SEPIO_FIXTURE_SECRET', 'SEPIO_FIXTURE_TOKEN'];
+  const normal = 'SEPIO_FIXTURE_TOOLCHAIN';
   for (const name of [...hidden, normal]) process.env[name] = 'fictional-test-value';
   t.after(() => { for (const name of [...hidden, normal]) delete process.env[name]; });
   fs.writeFileSync(path.join(cwd, 'environment.cjs'), [

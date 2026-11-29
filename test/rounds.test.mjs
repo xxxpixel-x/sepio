@@ -198,7 +198,7 @@ test('全自动合并在错误分支暂停，切回目标点继续后只合进 m
   await space.startTask();
   const d = space.run.data;
   const stop = await until(() => space.toJSON().run.stops.find(s => s.type === 'merge'), Boolean);
-  assert.match(stop.message, /自动合并暂停.*other.*main.*agenda-/);
+  assert.match(stop.message, /自动合并暂停.*other.*main.*sepio-/);
   assert.ok(d.paused && !d.closed && !d.merged);
   assert.equal(await git.headOf(repo), base);
   await git.git(['switch', 'main'], { cwd: repo });
