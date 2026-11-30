@@ -110,7 +110,7 @@ Sepio 为多个 AI 提供了一个共享的协作现场：
 | **Windows 10 / 11（x64）** | `Sepio-<版本>-win-x64.exe` |
 | **macOS（Apple 芯片）** | `Sepio-<版本>-mac-arm64.dmg` |
 | **macOS（Intel 芯片）** | `Sepio-<版本>-mac-x64.dmg` |
-| **Linux（x64）** | `Sepio-<版本>-linux-x86_64.AppImage` 或 `Sepio-<版本>-linux-amd64.deb` |
+| **Linux（x64）** | `Sepio-<版本>-x86_64.AppImage` 或 `Sepio-<版本>-linux-amd64.deb` |
 
 <details>
 <summary><strong>未签名安装包首次打开说明（Windows / macOS / Linux）</strong></summary>
@@ -120,6 +120,7 @@ Sepio 为多个 AI 提供了一个共享的协作现场：
 - **Windows**：遇到 SmartScreen 提示时，点击「更多信息」→「仍要运行」。
 - **macOS**：打开 DMG 后将 **Sepio** 拖入「应用程序」，在「应用程序」中右键点击 **Sepio** 选择「打开」。若提示“应用已损坏”，请在终端执行 `xattr -cr /Applications/Sepio.app` 后再次打开。
 - **Linux（AppImage）**：首次运行前先赋予可执行权限：`chmod +x Sepio-*.AppImage`。
+- **Linux（AppImage）**：AppImage 内嵌了更新信息，可用 [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) 直接从 GitHub Releases 增量更新。
 
 </details>
 
