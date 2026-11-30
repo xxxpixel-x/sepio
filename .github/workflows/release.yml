@@ -47,6 +47,35 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run verify
       - run: npx electron-builder ${{ matrix.target }} --publish never
+      # electron-builder 不会往 AppImage 里写 AppImageUpdate 用的更新信息，这里用 appimagetool 重新打包：
+      # 嵌入 gh-releases-zsync 更新信息、换成不依赖 libfuse2 的新运行时，并生成 .zsync 一起发布。
+      - name: Embed AppImage update information
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          UPDATE_INFO: gh-releases-zsync|xxxpixel-x|sepio|latest|Sepio-*x86_64.AppImage.zsync
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zsync
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" "$APPIMAGETOOL_URL"
+          echo "$APPIMAGETOOL_SHA256  $RUNNER_TEMP/appimagetool" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          cd dist
+          for f in Sepio-*-x86_64.AppImage; do
+            rm -rf squashfs-root
+            "./$f" --appimage-extract >/dev/null
+            rm "$f"
+            APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$RUNNER_TEMP/appimagetool" -u "$UPDATE_INFO" squashfs-root "$f"
+            [ -f "$f.zsync" ] || zsyncmake -u "$f" -o "$f.zsync" "$f"
+            rm -rf squashfs-root
+            chmod +x "$f"
+            actual="$("./$f" --appimage-updateinformation)"
+            [ "$actual" = "$UPDATE_INFO" ] || { echo "update info mismatch: $actual"; exit 1; }
+          done
+          ls -la
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}
@@ -54,6 +83,7 @@ jobs:
             dist/*.exe
             dist/*.dmg
             dist/*.AppImage
+            dist/*.AppImage.zsync
             dist/*.deb
           if-no-files-found: error
 

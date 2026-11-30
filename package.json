@@ -91,6 +91,9 @@
       "icon": "electron/icon.png",
       "category": "Development",
       "maintainer": "xxxpixel-x <xxxpixel-x@users.noreply.github.com>"
+    },
+    "appImage": {
+      "artifactName": "Sepio-${version}-${arch}.${ext}"
     }
   },
   "dependencies": {

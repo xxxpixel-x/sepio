@@ -110,7 +110,7 @@ Download the installer for your platform from [**GitHub Releases**](https://gith
 | **Windows 10 / 11 (x64)** | `Sepio-<version>-win-x64.exe` |
 | **macOS (Apple Silicon)** | `Sepio-<version>-mac-arm64.dmg` |
 | **macOS (Intel)** | `Sepio-<version>-mac-x64.dmg` |
-| **Linux (x64)** | `Sepio-<version>-linux-x86_64.AppImage` or `Sepio-<version>-linux-amd64.deb` |
+| **Linux (x64)** | `Sepio-<version>-x86_64.AppImage` or `Sepio-<version>-linux-amd64.deb` |
 
 <details>
 <summary><strong>First-launch notes for unsigned installers (Windows / macOS / Linux)</strong></summary>
@@ -120,6 +120,7 @@ Installers are currently not code-signed:
 - **Windows**: If Microsoft Defender SmartScreen appears, click **More info → Run anyway**.
 - **macOS**: Open the `.dmg`, drag **Sepio** to **Applications**, then right-click **Sepio** in Applications and choose **Open**. If macOS says the app is damaged, run `xattr -cr /Applications/Sepio.app` in Terminal and open it again.
 - **Linux (AppImage)**: Make the file executable first with `chmod +x Sepio-*.AppImage`.
+- **Linux (AppImage)**: The AppImage carries update information, so [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) can update it in place from GitHub Releases.
 
 </details>
 
