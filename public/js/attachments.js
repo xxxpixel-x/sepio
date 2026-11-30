@@ -19,10 +19,12 @@ export function renderAttachments() {
   cards.innerHTML = draft.items.map((a, index) => {
     const icon = a.kind === 'image' ? `<img alt="" src="${url(state.space.id, a.id)}">` : ICON.file;
     return `<span class="attachment-card">${icon}<span title="${esc(a.name)}">${esc(a.name)}</span>
-      <button type="button" data-remove="${index}" aria-label="${tr('删除 {0}', [esc(a.name)])}" ${a.busy || draft.sending ? 'disabled' : ''}>×</button></span>`;
+      <button type="button" data-remove="${index}" aria-label="${tr('删除 {0}', [esc(a.name)])}" ${a.busy || draft.sending ? 'disabled' : ''}>${ICON.close}</button></span>`;
   }).join('');
   cards.hidden = !draft.items.length;
   $('#sendBtn').disabled = draft.sending || draft.items.some((a) => a.busy);
+  const attachBtn = $('#attachBtn');
+  if (attachBtn) attachBtn.disabled = draft.sending;
 }
 
 function screenshotName(file) {
@@ -100,6 +102,15 @@ $('#input').addEventListener('paste', (e) => {
   if (!e.clipboardData?.files.length) return;
   e.preventDefault();
   for (const file of e.clipboardData.files) upload(file, true);
+});
+$('#attachBtn')?.addEventListener('click', () => {
+  if (!state.space || box.hidden) return;
+  $('#attachInput')?.click();
+});
+$('#attachInput')?.addEventListener('change', (e) => {
+  const files = [...(e.target.files || [])];
+  e.target.value = '';
+  for (const file of files) upload(file, false);
 });
 
 export function messageAttachments(items) {

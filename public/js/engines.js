@@ -30,17 +30,42 @@ function engineBadge(e) {
   return `<span class="badge off">${tr('未安装')}</span>`;
 }
 function renderEngineDots() {
-  $('#engineDots').innerHTML = shownEngines().map((e) => `<i class="${e.status?.ready ? 'ready' : e.status?.available ? 'warn' : ''}" title="${esc(e.label)}"></i>`).join('');
+  const list = shownEngines();
+  const ready = list.filter((e) => e.status?.ready).length;
+  const dots = $('#engineDots');
+  if (!dots) return;
+  dots.innerHTML = list.map((e) => `<i class="${e.status?.ready ? 'ready' : e.status?.available ? 'warn' : ''}"></i>`).join('');
+  const lines = [
+    tr('{0}/{1} 个 AI 已就绪', [ready, list.length]),
+    ...list.map((e) => `${e.label} · ${e.status?.ready ? tr('可用') : e.status?.available ? tr('待设置') : tr('未安装')}`),
+  ];
+  dots.title = lines.join('\n');
+  dots.setAttribute('aria-label', lines[0]);
 }
 function renderWelcome() {
+  const statusEl = $('#welcomeStatus');
   if (!state.enginesLoaded) {
     $('#engineSummary').textContent = tr('正在检测 AI 连接…');
+    if (statusEl) statusEl.hidden = true;
     return;
   }
+  const list = shownEngines();
+  const readyList = list.filter((e) => e.status?.ready);
   const none = !state.engines.some((e) => e.status?.ready);
-  $('#engineSummary').innerHTML = !none ? '' : shownEngines().map((e) => `
+  $('#engineSummary').innerHTML = !none ? '' : list.map((e) => `
     <div class="engine-card"><div class="n">${markHtml(e.id, e.color)}${esc(e.label)} ${engineBadge(e)}</div>
     <div class="s">${esc(e.status?.note || '')}</div></div>`).join('');
+  if (statusEl) {
+    if (none || !readyList.length) {
+      statusEl.hidden = true;
+      statusEl.innerHTML = '';
+    } else {
+      statusEl.hidden = false;
+      statusEl.innerHTML = `<span class="ws-dots">${readyList.slice(0, 6).map((e) => `<span class="ws-mark" title="${esc(e.label)}">${markHtml(e.id, e.color)}</span>`).join('')}</span>
+        <span class="ws-text">${esc(tr('{0}/{1} 个 AI 已就绪', [readyList.length, list.length]))}</span>
+        <button type="button" class="btn sm quiet" data-open-connections>${esc(tr('管理连接'))}</button>`;
+    }
+  }
 }
 
 export function showModal(html) {

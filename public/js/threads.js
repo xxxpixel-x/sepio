@@ -4,7 +4,7 @@ import { enterPanel } from './files.js';
 import { currentPanel, renderPanelBody, showPanel } from './rightbar.js';
 import { register } from './slots.js';
 import { runAction } from './tasks.js';
-import { $, $$, ICON, api, esc, plainPreview, state, toast, tr } from './util.js';
+import { $, $$, ICON, api, emptyHtml, esc, plainPreview, state, toast, tr } from './util.js';
 
 const selected = new Map();
 const drafts = new Map();
@@ -15,7 +15,7 @@ const memberNames = (sp, thread) => thread.memberIds.map(id => sp.members.find(m
 
 export function discussButton(key, id, roundId) {
   if (state.space?.kind !== 'task' || state.space.archived) return '';
-  return `<button type="button" class="btn sm ghost" data-discuss="${key}" data-ref-id="${esc(id)}" data-ref-round="${esc(roundId || '')}">${tr('聊一聊')}</button>`;
+  return `<button type="button" class="btn sm quiet" data-discuss="${key}" data-ref-id="${esc(id)}" data-ref-round="${esc(roundId || '')}">${tr('聊一聊')}</button>`;
 }
 
 const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
@@ -112,7 +112,7 @@ function composer(thread, sp) {
       <button type="submit" class="btn sm primary">${tr('发送')}</button><button type="button" class="btn sm" data-thread-stop>${tr('停止')}</button></div></form>
     <div class="thread-actions"><label class="field">${tr('整理人')}<select data-writer>${sp.members.map(m => `<option value="${esc(m.id)}" ${m.id === sp.taskSettings.coordinatorId ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
       <div class="idea-actions"><button type="button" class="btn sm" data-conclude></button>
-      <button type="button" class="btn sm ghost" data-thread-close>${tr('关闭讨论')}</button></div></div>`;
+      <button type="button" class="btn sm quiet" data-thread-close>${tr('关闭讨论')}</button></div></div>`;
 }
 
 function drawLog(log, thread, messageId) {
@@ -144,7 +144,7 @@ function render(body, { space: sp }) {
   const detail = $('[data-thread-detail]', root);
   if (!active) {
     delete detail.dataset.key;
-    detail.innerHTML = threads.length ? '' : `<p class="hint">${tr('暂无讨论串')}</p>`;
+    detail.innerHTML = threads.length ? '' : emptyHtml(tr('暂无讨论串'));
     return;
   }
   const writable = !sp.archived && active.status === 'open';
@@ -166,7 +166,7 @@ function render(body, { space: sp }) {
   conclude.textContent = active.concluding ? tr('正在整理结论') : active.draft ? tr('确认讨论结论') : tr('整理结论');
   conclude.disabled = active.running || !active.messages.some(m => m.text?.trim());
 }
-register('panels', { id: 'threads', label: tr('讨论串'), icon: ICON.chat, order: 32, when: ctx => ctx.space?.kind === 'task', render });
+register('panels', { id: 'threads', label: tr('讨论串'), icon: ICON.threads, order: 32, when: ctx => ctx.space?.kind === 'task', render });
 
 export function onThreadEvent(sp, { threadId, event: ev }) {
   let thread = lookup(sp, threadId);

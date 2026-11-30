@@ -1,5 +1,5 @@
 // 侧栏与主题
-import { currentPage, hasPage, openPage } from './pages.js';
+import { currentPage, openPage } from './pages.js';
 import { rightbarOpen, toggleRightbar } from './rightbar.js';
 import { onSlotsChange } from './slots.js';
 import { openDeleteSpaceModal, openNewSpaceModal } from './space-form.js';
@@ -15,8 +15,21 @@ export const refreshSpacesSoon = () => { clearTimeout(spacesTimer); spacesTimer 
 const expandedSchedules = new Set();
 let archivesOpen = false;
 let revealedSpaceId = null;
+let spaceQuery = '';
+let spaceKind = 'all';
+
+function matchesFilter(s) {
+  if (spaceKind !== 'all' && (s.kind === 'task' ? 'task' : 'chat') !== spaceKind) return false;
+  if (!spaceQuery) return true;
+  const q = spaceQuery.toLowerCase();
+  return `${s.title || ''} ${plainPreview(s.preview || '')}`.toLowerCase().includes(q);
+}
+
 export function renderSpaceList() {
   const list = $('#spaceList');
+  const filterBar = $('#sideFilter');
+  const filtering = !!spaceQuery || spaceKind !== 'all';
+  if (filterBar) filterBar.hidden = state.spaces.length < 2 && !filtering;
   if (!state.spaces.length) { list.innerHTML = emptyHtml(tr('还没有空间'), 'empty-list'); return; }
   // 右上角：需要你的事优先（等你确认 > 任务等你），否则显示最后一条消息的时间
   const side = (s) => (s.waiting ? `<b class="tag">${tr('等你确认')}</b>`
@@ -36,8 +49,10 @@ export function renderSpaceList() {
       </span>
     </a>`;
   const groups = new Map();
-  const visible = state.spaces.filter(s => !s.archived);
-  const archived = state.spaces.filter(s => s.archived);
+  const matched = state.spaces.filter(matchesFilter);
+  const visible = matched.filter(s => !s.archived);
+  const archived = matched.filter(s => s.archived);
+  if (!matched.length) { list.innerHTML = `<div class="empty-list">${tr('没有匹配的空间')}</div>`; return; }
   for (const s of visible) {
     if (s.scheduleId == null) continue;
     if (!groups.has(s.scheduleId)) groups.set(s.scheduleId, []);
@@ -129,13 +144,37 @@ $('#spaceMenu').addEventListener('click', async (e) => {
   } catch (err) { toast(err.message, 'error'); }
 });
 $('#newSpaceBtn').addEventListener('click', () => openNewSpaceModal());
+$('#spaceSearch')?.addEventListener('input', (e) => {
+  spaceQuery = e.target.value.trim();
+  renderSpaceList();
+});
+$('#spaceKindFilter')?.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sf]');
+  if (!b) return;
+  spaceKind = b.dataset.sf;
+  for (const btn of $('#spaceKindFilter').querySelectorAll('[data-sf]')) {
+    const on = btn.dataset.sf === spaceKind;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+  }
+  renderSpaceList();
+});
+$('#engineDots')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  openPage('settings', 'connections');
+});
+$('#engineDots')?.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  e.preventDefault();
+  e.stopPropagation();
+  openPage('settings', 'connections');
+});
 
-// 左下角：设置、资源库（资源库一个分类都没有时不显示）
+// 左下角：设置（含资源库）
 export function renderSideFoot() {
-  $('#libraryBtn').hidden = !hasPage('library');
   const page = currentPage();
   $('#settingsBtn').classList.toggle('active', page === 'settings');
-  $('#libraryBtn').classList.toggle('active', page === 'library');
 }
 onSlotsChange(renderSideFoot);
 
@@ -154,9 +193,11 @@ export function applyTheme(t) {
 }
 for (const el of document.querySelectorAll('[data-icon]')) el.innerHTML = ICON[el.dataset.icon] || '';
 $('#welcomeView').addEventListener('click', (e) => {
+  const team = e.target.closest('[data-welcome-team]');
+  if (team) { openNewSpaceModal({ teamId: team.dataset.welcomeTeam }); return; }
   const b = e.target.closest('[data-act=new]');
   if (b) openNewSpaceModal({ kind: b.dataset.kind });
-  else if (e.target.closest('.engine-card')) openPage('settings', 'connections');
+  else if (e.target.closest('.engine-card, [data-open-connections]')) openPage('settings', 'connections');
 });
 // 折叠侧栏：按钮或 Ctrl/⌘+B，记住上次的状态
 const sideKey = `${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'}+B`;
@@ -167,11 +208,22 @@ for (const [id, label] of [['#sideCollapseBtn', '收起侧栏'], ['#sideExpandBt
 function setSideCollapsed(on, focus = false) {
   $('#app').classList.toggle('side-collapsed', on);
   store('sideCollapsed', on);
-  if (focus) $(on ? '#sideExpandBtn' : '#sideCollapseBtn').focus();
+  const tbBtn = $('#tbSideToggle');
+  if (tbBtn) {
+    const label = tr(on ? '展开侧栏' : '收起侧栏');
+    tbBtn.title = `${label} (${sideKey})`;
+    tbBtn.setAttribute('aria-label', label);
+    tbBtn.setAttribute('aria-pressed', String(!on));
+  }
+  if (focus) {
+    const target = document.documentElement.classList?.contains?.('desktop') ? tbBtn : $(on ? '#sideExpandBtn' : '#sideCollapseBtn');
+    target?.focus();
+  }
 }
 setSideCollapsed(!!load('sideCollapsed'));
 $('#sideCollapseBtn').addEventListener('click', () => setSideCollapsed(true, true));
 $('#sideExpandBtn').addEventListener('click', () => setSideCollapsed(false, true));
+$('#tbSideToggle')?.addEventListener('click', () => setSideCollapsed(!$('#app').classList.contains('side-collapsed'), true));
 document.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'b' || innerWidth <= 760 || $('#modal').open) return;
   e.preventDefault();

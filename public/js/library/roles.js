@@ -16,7 +16,7 @@ async function defaults(role) {
         const current = e?.id === pref.engine ? pref : {};
         $('[data-settings]', form).innerHTML = !e ? '' : (e.sources ? field(tr('模型来源'), '<select name="source">' + options([
           ...(!e.sourceRequired ? [['',e.accountLabel || tr('默认')]] : []), ...(e.sourceChoices || []).map(s => [s.id,s.name])], current.source) + '</select>') : '')
-          + field(tr('型号'), input('model',current.model,'list="lib-models"') + '<datalist id="lib-models">' + options(modelChoices(e)) + '</datalist>')
+          + field(tr('型号'), input('model',current.model,'data-list="lib-models" autocomplete="off"') + '<datalist id="lib-models" hidden>' + options(modelChoices(e)) + '</datalist>')
           + field(tr('思考深度'), '<select name="effort"></select>');
         const efforts = () => { if (e) form.elements.effort.innerHTML = options(effortChoices(e,value(form,'model')).map(x => [x,x || tr('默认')]), current.effort); };
         efforts(); if (e) form.elements.model.oninput = efforts;
@@ -34,7 +34,7 @@ export async function roleEditor(role = {}, member) {
     + field(tr('简介'),input('summary',role.summary,'maxlength="1000"'))
     + field(tr('建议的 AI'), '<select name="engine">' + options(state.engines.map(e => [e.id,e.label]),role.suggestedEngine || member?.engine) + '</select>')
     + field(tr('角色说明'), `<textarea name="instructions" maxlength="16000" rows="8">${esc(role.instructions ?? member?.persona ?? '')}</textarea>`)
-    + `<details><summary>${tr('预览')}</summary><div class="lib-preview"></div></details>`
+    + `<details class="more-opts"><summary>${tr('预览')}</summary><div class="lib-preview md"></div></details>`
     + ['skills','mcp'].map(k => {
       const refs = role[k === 'skills' ? 'recommendedSkills' : 'recommendedMcp'] || [];
       return '<fieldset><legend>' + (k === 'skills' ? tr('推荐的 skill') : tr('推荐的 MCP')) + '</legend>' + checks(k,tools(k,refs),member?.[k] || refs.map(x => x.id)) + '</fieldset>';
@@ -57,14 +57,14 @@ export async function roleEditor(role = {}, member) {
   } });
 }
 
-libraryPage('roles',tr('角色卡'),ICON.library,10,async (el,refresh) => {
+libraryPage('roles',tr('角色卡'),ICON.roles,10,async (el,refresh) => {
   const roles = await lib('roles');
-  el.innerHTML = '<div class="lib-toolbar">' + button('new',tr('新建角色卡'),'','primary') + button('import',tr('导入 Markdown')) + '</div><div class="lib-grid">'
-    + roles.map(r => `<article class="lib-card"><h3>${esc(r.name)}</h3><p>${esc(r.summary)}</p><div class="lib-tags">
+  el.innerHTML = '<div class="lib-view"><div class="lib-toolbar">' + button('new',tr('新建角色卡'),'','primary') + button('import',tr('导入 Markdown')) + '</div><div class="lib-grid">'
+    + roles.map(r => `<article class="lib-card"><h3>${esc(r.name)}</h3>${r.summary ? `<p>${esc(r.summary)}</p>` : ''}<div class="lib-tags">
       ${chip(r.customized ? tr('已自定义') : r.builtin ? tr('内置') : tr('自建'))}${chip(engineOf(r.suggestedEngine)?.defaultName || r.suggestedEngine)}
       ${chip(`${r.recommendedSkills.length} skill · ${r.recommendedMcp.length} MCP`)}${r.myDefault ? chip(tr('我的默认'),'selected') : ''}</div>
       <div class="lib-actions">${button('edit',tr('编辑'),r.id)}${button('default',tr('我的默认'),r.id)}${exportLink('roles',r.id)}
-      ${r.customized ? button('reset',tr('恢复默认'),r.id) : !r.builtin ? button('delete',tr('删除'),r.id) : ''}</div></article>`).join('') + '</div>';
+      ${r.customized ? button('reset',tr('恢复默认'),r.id) : !r.builtin ? button('delete',tr('删除'),r.id,'danger') : ''}</div></article>`).join('') + '</div></div>';
   actions(el,async (act,id) => {
     const role = roles.find(r => r.id === id);
     if (act === 'new' || act === 'edit') await roleEditor(role);

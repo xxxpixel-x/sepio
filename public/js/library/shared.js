@@ -27,7 +27,8 @@ export function openSubModal(html) {
 }
 
 export function formDialog(title, html, submit, { confirm = tr('保存'), init, extra = '' } = {}) {
-  const dlg = openSubModal(`<form class="modal-inner"><header class="modal-head"><h3>${esc(title)}</h3></header>
+  const dlg = openSubModal(`<form class="modal-inner"><header class="modal-head"><h3>${esc(title)}</h3>
+    <button class="icon-btn" type="button" data-close-modal title="${esc(tr('关闭'))}" aria-label="${esc(tr('关闭'))}">${ICON.close}</button></header>
     <div class="modal-body">${html}<p class="err" role="alert" hidden></p></div>
     <footer class="modal-foot">${extra}<span class="grow"></span><button class="btn" type="button" data-cancel>${tr('取消')}</button>
     <button class="btn primary" type="submit">${esc(confirm)}</button></footer></form>`);
@@ -35,6 +36,7 @@ export function formDialog(title, html, submit, { confirm = tr('保存'), init, 
   let result = null;
   init?.(form);
   $('[data-cancel]', dlg).onclick = () => dlg.close();
+  dlg.addEventListener('click', (e) => { if (e.target.closest?.('[data-close-modal]')) dlg.close(); });
   form.onsubmit = async e => {
     e.preventDefault();
     if (save.disabled) return;
@@ -47,7 +49,8 @@ export function formDialog(title, html, submit, { confirm = tr('保存'), init, 
 }
 
 export function choice(title, html, items) {
-  const dlg = openSubModal(`<div class="modal-inner"><header class="modal-head"><h3>${esc(title)}</h3></header>
+  const dlg = openSubModal(`<div class="modal-inner narrow"><header class="modal-head"><h3>${esc(title)}</h3>
+    <button class="icon-btn" type="button" data-lib="cancel" data-id="" title="${esc(tr('关闭'))}" aria-label="${esc(tr('关闭'))}">${ICON.close}</button></header>
     <div class="modal-body">${html}<div class="lib-choices">${items.map(([id,label]) => button('choose',label,id)).join('')}</div></div>
     <footer class="modal-foot">${button('cancel', tr('取消'))}</footer></div>`);
   dlg.onclick = e => { const b = e.target.closest('[data-lib]'); if (b) dlg.close(b.dataset.id); };
@@ -69,7 +72,7 @@ export function actions(el, fn) {
     finally { b.disabled = false; }
   };
 }
-export const exportLink = (group,id) => `<a class="btn sm" href="/api/library/${group}/${encodeURIComponent(id)}/export" download>${ICON.export}${tr('导出 Markdown')}</a>`;
+export const exportLink = (group,id) => `<a class="btn sm quiet" href="/api/library/${group}/${encodeURIComponent(id)}/export" download>${ICON.export}${tr('导出 Markdown')}</a>`;
 export async function importMarkdown() {
   return formDialog(tr('导入 Markdown'), field(tr('选择文件'), '<input type="file" accept=".md,text/markdown">')
     + field(tr('Markdown 文本'), '<textarea name="markdown" rows="8"></textarea>'), async form => {

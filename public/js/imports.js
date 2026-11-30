@@ -2,7 +2,7 @@
 import { activitiesHtml, findMsg, input, memberOf, renderHeader, updateMessage } from './chat.js';
 import { refreshEngines, showModal } from './engines.js';
 import { openFile, renderFilesBody, showView } from './files.js';
-import { $, $$, ICON, api, authorName, clock, diffHtml, engineOf, esc, getLanguage, mascot, md, relTime, state, store, toast, tr } from './util.js';
+import { $, $$, ICON, api, authorName, clock, confirmDialog, diffHtml, engineOf, esc, getLanguage, mascot, md, relTime, state, store, toast, tr } from './util.js';
 
 // ---------------- 导入外部 AI 对话 ----------------
 const MODE_LABEL = { full: tr('全部原文'), from: tr('从某一条开始'), summary: tr('早期压成摘要'), handoff: tr('写交接文档'), topic: tr('按主题') };
@@ -20,7 +20,7 @@ export function openSessionPicker({ cwd } = {}) {
     dlg.innerHTML = `<div class="modal-inner">
       <div class="modal-head"><h3>${tr('选择对话')}</h3><button class="icon-btn" type="button" data-act="close">${ICON.close}</button></div>
       <div class="picker-bar"><input id="pkQ" placeholder="${tr('搜索')}"><div class="seg" id="pkScope" hidden>
-        <button type="button" data-scope="here">${tr('同文件夹')}</button><button type="button" data-scope="all">${tr('全部')}</button></div>
+        <button type="button" class="seg-btn" data-scope="here">${tr('同文件夹')}</button><button type="button" class="seg-btn" data-scope="all">${tr('全部')}</button></div>
         <button class="btn sm" type="button" data-act="paste">${tr('粘贴或选文件')}</button></div>
       <div class="modal-body picker-list" id="pkList"><span class="typing"><i></i><i></i><i></i></span></div>
       <div class="modal-body pk-paste" id="pkPaste" hidden><textarea id="pkText" placeholder="${tr('把对话粘贴到这里，或把导出的文件拖进来')}"></textarea>
@@ -36,8 +36,12 @@ export function openSessionPicker({ cwd } = {}) {
     const render = () => {
       const q = $('#pkQ', dlg).value.trim().toLowerCase();
       const list = all.filter((s) => (scope === 'all' || samePath(s.cwd, cwd)) && (!q || `${s.title} ${s.cwd}`.toLowerCase().includes(q))).slice(0, 200);
-      $$('#pkScope button', dlg).forEach((b) => b.classList.toggle('active', b.dataset.scope === scope));
-      $('#pkList', dlg).innerHTML = list.length ? list.map((s) => `<button type="button" class="pk-row" data-id="${esc(s.id)}" data-source="${esc(s.source)}" style="--c:${engineOf(s.engine)?.color || '#999'}">
+      $$('#pkScope button', dlg).forEach((b) => {
+        const on = b.dataset.scope === scope;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      $('#pkList', dlg).innerHTML = list.length ? list.map((s) => `<button type="button" class="pk-row" data-id="${esc(s.id)}" data-source="${esc(s.source)}" style="--c:${engineOf(s.engine)?.color || 'var(--muted)'}">
           <b>${esc(s.title)}</b><span><i></i>${[esc(s.sourceLabel), esc(folderName(s.cwd)), relTime(s.updatedAt)].filter(Boolean).join(' · ')}</span></button>`).join('')
         : `<div class="empty-list">${tr('没有对话')}</div>`;
     };
@@ -332,7 +336,7 @@ $('#spaceView').addEventListener('click', async (e) => {
       delete importNew[b.dataset.id];
       const m = findMsg(b.dataset.id);
       if (m) updateMessage(m);
-      if (r.grown && confirm(tr('导入的内容已经变长，要重新压缩吗？'))) await api(`${base}/recompress`, { method: 'POST', body: {} });
+      if (r.grown && await confirmDialog(tr('导入的内容已经变长，要重新压缩吗？'), { title: tr('重新压缩'), confirm: tr('重新压缩') })) await api(`${base}/recompress`, { method: 'POST', body: {} });
     } else if (b.dataset.imp === 'retry') {
       await api(`${base}/recompress`, { method: 'POST', body: { mode: b.dataset.mode } });
     }

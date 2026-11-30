@@ -3,8 +3,9 @@ import { leaveSpace, openSpace, showWelcome } from './js/chat.js';
 import { onEnginesChange, refreshEngines } from './js/engines.js';
 import { hidePage, pageRoute, setReturnHash, showPage } from './js/pages.js';
 import { applyTheme, refreshSpaces, refreshSpacesSoon, renderSideFoot, renderSpaceList } from './js/sidebar.js';
-import { $, api, load, state, store, toast, tr } from './js/util.js';
+import { $, api, applyDensity, getDensity, load, state, store, toast, tr } from './js/util.js';
 import './js/space-form.js';
+import './js/controls.js';
 import './js/files.js';
 import './js/tasks.js';
 import './js/imports.js';
@@ -55,7 +56,13 @@ new EventSource('/api/events').onmessage = refreshSpacesSoon;
 window.desktop?.onOpenSpace?.((id) => { location.hash = `#/space/${id}`; });
 
 (async () => {
+  if (window.desktop) {
+    document.documentElement.classList.add('desktop');
+    if (window.desktop.platform === 'darwin') document.documentElement.classList.add('mac');
+  }
   $('#mockTag').hidden = !state.app.mock;
+  if ($('#tbMockTag')) $('#tbMockTag').hidden = !state.app.mock;
+  applyDensity(getDensity());
   applyTheme(window.desktop?.getTheme ? await window.desktop.getTheme() : load('rt:theme'));
   void refreshEngines();
   await refreshSpaces();

@@ -109,6 +109,8 @@ async function render(el) {
     return connection(key, p.name || tr('新接口'), fields, button('delete', tr('删除接口'), 'danger'), `${p.name} ${p.baseUrl}`);
   }
 
+const ACP_COLORS = ['#1b885b', '#2a6ab0', '#6366f1', '#9333ea', '#d97706', '#c63b3b', '#db4f89', '#0d9488'];
+
   function acpItem(key, c) {
     const status = engineOf(key)?.status || settings.acpStatuses?.[key] || {};
     const color = esc(c.color || '#6366f1');
@@ -116,7 +118,10 @@ async function render(el) {
     return item(key, markHtml(key, color, c.name), c.name || tr('自定义 AI'), statusBadge(key, status), `
       ${note ? `<div class="conn-note">${esc(note)}</div>` : ''}
       <div class="conn-fields">${field('name', tr('名字'), c.name, '')}
-        <label class="conn-field"><span>${tr('图标颜色')}</span><input name="color" type="color" value="${color}"></label>
+        <div class="conn-field"><span>${tr('图标颜色')}</span><div class="color-picker">
+          ${ACP_COLORS.map((hex) => `<button type="button" class="color-dot${color.toLowerCase() === hex ? ' on' : ''}" data-color-pick="${hex}" style="--sw:${hex}" aria-label="${hex}" aria-pressed="${color.toLowerCase() === hex}"></button>`).join('')}
+          <label class="color-custom" title="${esc(tr('自定义颜色'))}"><input name="color" type="color" value="${color}" aria-label="${esc(tr('自定义颜色'))}"></label>
+        </div></div>
         ${field('command', tr('启动命令'), c.command, 'npx / node / agent-cli', true)}
         ${field('args', tr('启动参数'), formatArgs(c.args), '--acp', true)}</div>
       <div class="conn-actions">${button('delete', tr('删除'), 'danger')}<span class="grow"></span>
@@ -152,7 +157,7 @@ async function render(el) {
     const addAcp = item('add-acp', ICON.plus, tr('自定义 AI'), '', `<div class="preset-row">${acpPresets}${button('add-acp', tr('自定义'))}</div>`);
     el.innerHTML = `<section class="set-group">
       <h3 class="set-group-title"><span>${esc(tr('本机程序'))}</span>${button('recheck', tr('重新检测'))}</h3>
-      <div class="set-list">${state.enginesLoaded ? cli.join('') : `<div class="hint" role="status">${tr('正在检测 AI 连接…')}</div>`}</div></section>
+      <div class="set-list">${state.enginesLoaded ? cli.join('') : `<div class="set-empty hint" role="status">${tr('正在检测 AI 连接…')}</div>`}</div></section>
       <section class="set-group"><h3 class="set-group-title"><span>API</span></h3>
       <div class="set-list">${gemini}${settings.providers.map((p) => provider(providerKey(p.id), p)).join('')}
         ${[...drafts].map(([key, p]) => provider(key, p)).join('')}${add}</div></section>
@@ -271,8 +276,19 @@ async function render(el) {
   }
 
   draw();
+  const syncColorUI = (row, hex) => {
+    const norm = String(hex || '').toLowerCase();
+    for (const dot of $$('[data-color-pick]', row)) {
+      const on = dot.dataset.colorPick === norm;
+      dot.classList.toggle('on', on);
+      dot.setAttribute('aria-pressed', String(on));
+    }
+    const sw = $('.conn-row > .swatch', row);
+    if (sw) sw.style.setProperty('--c', hex);
+  };
   el.oninput = ({ target }) => {
     if (['baseUrl', 'anthropicUrl', 'apiKey'].includes(target.name)) syncKeyHint(target.closest('.conn-item'));
+    if (target.name === 'color') syncColorUI(target.closest('.conn-item'), target.value);
   };
   el.onchange = (event) => {
     if (event.target.name === 'claudeCode') syncClaudeCode(event.target.closest('.conn-item'));
@@ -282,6 +298,12 @@ async function render(el) {
     if (!target) return;
     const row = target.closest('.conn-item');
     const key = row?.dataset.conn;
+    if (target.dataset.colorPick && row) {
+      const input = $('input[name="color"]', row);
+      if (input) input.value = target.dataset.colorPick;
+      syncColorUI(row, target.dataset.colorPick);
+      return;
+    }
     if (target.classList.contains('conn-row') && key) {
       const open = row.classList.toggle('open');
       if (open) expanded.add(key); else expanded.delete(key);

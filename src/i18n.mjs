@@ -1186,6 +1186,10 @@ Explain your decision and reasoning to the user in one or two paragraphs, then e
   '这个成员的模型来源已经不能用了，在空间设置里换一个': 'This member’s model source is no longer available. Choose another one in space settings',
   '你的 Claude 账号': 'Your Claude account',
   '{0} 的 API key 不对或没有填（{1}）': 'The API key for {0} is missing or invalid ({1})',
+  '剪切': 'Cut',
+  '复制': 'Copy',
+  '粘贴': 'Paste',
+  '全选': 'Select All',
 };
 
 export const zh = {

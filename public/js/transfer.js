@@ -50,14 +50,15 @@ export function renderSelectBar() {
   const sp = state.space;
   const n = state.picking?.ids.size || 0;
   $('#selectBar').innerHTML = `
-    <span class="sb-count">${tr('已选 {0} 条', [n])}</span><span class="hint">${tr('按住 Shift 点击可以连选')}</span>
-    <span class="grow"></span>
-    <button class="btn sm" type="button" data-sb="cancel">${tr('取消')}</button>
-    <span class="sb-ai">
-      <select data-sb-member title="${tr('谁来整理')}">${sp.members.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select>
-      <button class="btn sm" type="button" data-sb="ai" ${n ? '' : 'disabled'}>${tr('让 TA 整理成方案')}</button>
-    </span>
-    <button class="btn sm primary" type="button" data-sb="raw" ${n ? '' : 'disabled'}>${tr('直接带过去')}</button>`;
+    <div class="sb-info"><span class="sb-count">${tr('已选 {0} 条', [n])}</span><span class="hint">${tr('按住 Shift 点击可以连选')}</span></div>
+    <div class="sb-actions">
+      <button class="btn sm" type="button" data-sb="cancel">${tr('取消')}</button>
+      <span class="sb-ai">
+        <select data-sb-member title="${tr('谁来整理')}">${sp.members.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select>
+        <button class="btn sm" type="button" data-sb="ai" ${n ? '' : 'disabled'}>${tr('让 TA 整理成方案')}</button>
+      </span>
+      <button class="btn sm primary" type="button" data-sb="raw" ${n ? '' : 'disabled'}>${tr('直接带过去')}</button>
+    </div>`;
 }
 
 /** 选中的消息按原来的顺序。 */

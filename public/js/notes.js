@@ -1,5 +1,5 @@
 // 批注只存在当前空间的本地草稿里，点发送或退回后才交给后端。
-import { $, $$, api, diffHtml, esc, load, state, store, toast, tr } from './util.js';
+import { $, $$, ICON, api, diffHtml, esc, load, state, store, toast, tr } from './util.js';
 import { formatNotes, lineLabel, lineNumber, locateNotes, notesByMember, quoteLine } from './notes-format.js';
 
 export const spaceNotes = (id) => load(`rt:notes:${id}`) || [];
@@ -31,7 +31,7 @@ export function trackNoteView(space, view) {
   visibleDiff = next;
 }
 
-const deleteButton = (id) => `<button class="note-delete" type="button" data-note-delete="${esc(id)}" aria-label="${tr('删除')}" title="${tr('删除')}">×</button>`;
+const deleteButton = (id) => `<button class="note-delete" type="button" data-note-delete="${esc(id)}" aria-label="${tr('删除')}" title="${tr('删除')}">${ICON.close}</button>`;
 const noteCard = (n) => `<div class="diff-note"><span>${esc(n.text)}</span>${deleteButton(n.id)}</div>`;
 
 export function taskNoteList(notes) {

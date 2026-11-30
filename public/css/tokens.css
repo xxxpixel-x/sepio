@@ -1,7 +1,8 @@
 /* Sepio 样式变量：颜色、字号、间距、圆角、阴影、动效。其他样式只用这里的变量，不写死颜色。
-   方向：友善、有点俏皮的小伙伴（logo 是一团薄荷绿的小脸）。底色是带一点墨绿的中性灰；
-   颜色各有用处：薄荷绿是品牌和选中，粉色（logo 的舌头）只给「等你处理」，奶黄和天蓝给进行中、提醒和链接，
-   卡片上的小图标块用这几种颜色区分类别。 */
+   方向 A（默认 · 静谧薄荷工作室）：友善、克制、带一点手作感（logo 是一团薄荷绿的小脸）。
+   底色是带一点墨绿的中性灰，侧栏与次级填充拉开明确色阶；颜色各有用处：
+   薄荷绿是品牌和选中，粉色（logo 的舌头）只给「等你处理」，奶黄和天蓝给进行中、提醒和链接。
+   方向 C（可选 · 紧凑工程模式）：通过 :root[data-density="compact"] 收紧尺寸与栏宽。 */
 :root {
   /* logo 的颜色和配套的几种（深浅两套通用） */
   --mint: #7BDDC2;
@@ -10,38 +11,41 @@
   --butter: #F6D77A;
   --sky: #9CCBF2;
 
-  /* 表面 */
-  --bg: #f7f9f8;            /* 中间画布 */
-  --side: #eef2f0;          /* 侧栏、右侧栏 */
+  /* 表面：明确区分画布 / 侧栏 / 卡片 / 次级控件 */
+  --bg: #f6f9f8;            /* 中间画布 */
+  --side: #edf2f0;          /* 侧栏、右侧栏 */
   --panel: #ffffff;         /* 卡片、输入框、弹窗 */
-  --panel-2: #ecf1ef;       /* 次级填充：你发的消息、代码块 */
+  --panel-2: #e3ebe8;       /* 次级填充：你发的消息、胶囊、分段底槽 */
   --hover: rgba(23, 55, 50, .055);
-  --border: #dee6e2;        /* 细线 */
-  --border-strong: #c8d3ce;
+  --border: #dce5e1;        /* 细线 */
+  --border-strong: #c2d0ca;
   --scrim: rgba(12, 26, 23, .38);
+  --scrim-strong: rgba(12, 26, 23, .76);
+  --surface-hi: inset 0 1px 0 rgba(255, 255, 255, .8);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--text) 9%, transparent);
 
   /* 文字：主、次、弱 */
   --text: #13211e;
-  --text-2: #4a5b56;
-  --muted: #687a74;
+  --text-2: #475954;
+  --muted: #667872;
 
   /* 主按钮：深墨绿；选中态：淡薄荷 */
   --accent: #173732;
   --accent-text: #ffffff;
-  --accent-weak: #d9f1e9;
-  --brand-text: #1d8468;    /* 薄荷绿当文字用（够对比度） */
+  --accent-weak: #d7f0e7;
+  --brand-text: #1b8165;    /* 薄荷绿当文字用（够对比度） */
 
   /* 语义色 */
-  --link: #2c6cb3;
-  --info: #2c6cb3;
-  --ok: #1d8a5d;
+  --link: #2a6ab0;
+  --info: #2a6ab0;
+  --ok: #1b885b;
   --warn: #a5690a;
   --danger: #c63b3b;
   --signal: #b8326f;        /* 「等你处理」：粉色当文字用 */
   --signal-dot: #ea6aa6;
   --signal-soft: color-mix(in srgb, var(--pink) 34%, transparent);
 
-  /* 改动对比 */
+  /* 改动对比与代码 */
   --add-bg: #e1f4ec; --add-text: #146349;
   --del-bg: #fbe9ea; --del-text: #9e2e2e;
   --user-bg: var(--panel-2);
@@ -49,12 +53,21 @@
   --log-bg: #0f1816; --log-text: #cfe0da;
 
   /* 阴影：浅色下小而淡 */
-  --shadow-sm: 0 1px 2px rgba(12, 26, 23, .06);
+  --shadow-sm: 0 1px 2px rgba(12, 26, 23, .055);
   --shadow: 0 1px 2px rgba(12, 26, 23, .05), 0 8px 24px rgba(12, 26, 23, .08);
+
+  /* 上下文构成条：薄荷主色领衔，其余落在同色系中性灰与静谧蓝阶，不占用粉色提醒色 */
+  --ctx-system: var(--text-2);
+  --ctx-memory: var(--brand-text);
+  --ctx-recap: color-mix(in srgb, var(--text-2) 55%, var(--panel));
+  --ctx-imports: color-mix(in srgb, var(--brand-text) 48%, var(--info));
+  --ctx-recent: var(--info);
+  --ctx-files: var(--border-strong);
 
   /* 字体与字号 */
   --font: "Segoe UI Variable Text", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, monospace;
+  --fs-2xs: 11px;
   --fs-xs: 12px;
   --fs-sm: 13px;
   --fs-md: 14px;
@@ -72,7 +85,9 @@
   --radius: var(--r-lg);
 
   /* 布局 */
+  --tb-h: 36px;
   --side-w: 260px;
+  --rb-w: 400px;
   --col: 768px;             /* 聊天、内容的阅读宽度 */
   --bar-h: 52px;
 
@@ -85,31 +100,46 @@
   color-scheme: light;
 }
 
+/* 方向 C：紧凑工程模式 */
+:root[data-density="compact"] {
+  --side-w: 236px;
+  --col: 840px;
+  --bar-h: 44px;
+  --fs-md: 13px;
+  --fs-lg: 14px;
+  --fs-xl: 16px;
+  --fs-2xl: 21px;
+}
+
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #111816; --side: #0c1211; --panel: #172120; --panel-2: #1f2b28;
-    --hover: rgba(255, 255, 255, .05); --border: #24312d; --border-strong: #34443f; --scrim: rgba(0, 0, 0, .55);
-    --text: #e3eeea; --text-2: #a6b8b2; --muted: #84968f;
+    --bg: #101715; --side: #0b1110; --panel: #16201e; --panel-2: #1f2c29;
+    --hover: rgba(255, 255, 255, .055); --border: #23312d; --border-strong: #354741; --scrim: rgba(0, 0, 0, .55); --scrim-strong: rgba(0, 0, 0, .8);
+    --surface-hi: inset 0 1px 0 rgba(255, 255, 255, .055);
+    --focus-ring: 0 0 0 3px color-mix(in srgb, var(--text) 12%, transparent);
+    --text: #e3eeea; --text-2: #a5b8b2; --muted: #82958e;
     --accent: #7BDDC2; --accent-text: #0f2420; --accent-weak: #1a3832; --brand-text: #7BDDC2;
     --link: #8fc4f1; --info: #8fc4f1; --ok: #6fd5a6; --warn: #f0c35c; --danger: #f07c7c;
     --signal: #F5A1C7; --signal-dot: #F5A1C7; --signal-soft: color-mix(in srgb, var(--pink) 18%, transparent);
     --add-bg: #15342a; --add-text: #8fe0bd; --del-bg: #3a1f22; --del-text: #f3a7a7;
-    --code-bg: #1c2725; --log-bg: #0a100f; --log-text: #cfe0da;
+    --code-bg: #131d1b; --log-bg: #0a100f; --log-text: #cfe0da;
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, .3);
-    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 12px 32px rgba(0, 0, 0, .4);
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 12px 32px rgba(0, 0, 0, .42);
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #111816; --side: #0c1211; --panel: #172120; --panel-2: #1f2b28;
-  --hover: rgba(255, 255, 255, .05); --border: #24312d; --border-strong: #34443f; --scrim: rgba(0, 0, 0, .55);
-  --text: #e3eeea; --text-2: #a6b8b2; --muted: #84968f;
+  --bg: #101715; --side: #0b1110; --panel: #16201e; --panel-2: #1f2c29;
+  --hover: rgba(255, 255, 255, .055); --border: #23312d; --border-strong: #354741; --scrim: rgba(0, 0, 0, .55); --scrim-strong: rgba(0, 0, 0, .8);
+  --surface-hi: inset 0 1px 0 rgba(255, 255, 255, .055);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--text) 12%, transparent);
+  --text: #e3eeea; --text-2: #a5b8b2; --muted: #82958e;
   --accent: #7BDDC2; --accent-text: #0f2420; --accent-weak: #1a3832; --brand-text: #7BDDC2;
   --link: #8fc4f1; --info: #8fc4f1; --ok: #6fd5a6; --warn: #f0c35c; --danger: #f07c7c;
   --signal: #F5A1C7; --signal-dot: #F5A1C7; --signal-soft: color-mix(in srgb, var(--pink) 18%, transparent);
   --add-bg: #15342a; --add-text: #8fe0bd; --del-bg: #3a1f22; --del-text: #f3a7a7;
-  --code-bg: #1c2725; --log-bg: #0a100f; --log-text: #cfe0da;
+  --code-bg: #131d1b; --log-bg: #0a100f; --log-text: #cfe0da;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .3);
-  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 12px 32px rgba(0, 0, 0, .4);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 12px 32px rgba(0, 0, 0, .42);
   color-scheme: dark;
 }

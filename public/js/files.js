@@ -3,7 +3,7 @@ import { briefAction, renderBriefDiff } from './imports.js';
 import { chatNoteBar, renderNoteDiff, sendChatNotes, trackNoteView } from './notes.js';
 import { currentPanel, onRightbarChange, renderPanelBody, renderRightbar, rightbarOpen, setPanelBadge, showPanel } from './rightbar.js';
 import { register } from './slots.js';
-import { $, $$, ICON, VIEW_PANEL, api, authorName, changeCountsHtml, emptyHtml, esc, getLanguage, md, sizeText, state, toast, tr } from './util.js';
+import { $, $$, ICON, VIEW_PANEL, api, authorName, changeCountsHtml, confirmDialog, emptyHtml, esc, getLanguage, md, sizeText, state, toast, tr } from './util.js';
 
 // ---------------- 共享文件面板 ----------------
 export async function loadFiles() {
@@ -212,7 +212,7 @@ async function undoChange(c) {
     toast(tr('已撤销对 {0} 的改动', [c.path]));
   } catch (e) {
     if (!e.conflict) { toast(e.message, 'error'); return; }
-    if (!confirm(tr('{0}\n\n仍然要把 {1} 恢复成这次改动之前的样子吗？之后的修改会丢失（但会留在改动记录里，可以再撤销回来）。', [e.message, c.path]))) return;
+    if (!await confirmDialog(tr('{0}\n\n仍然要把 {1} 恢复成这次改动之前的样子吗？之后的修改会丢失（但会留在改动记录里，可以再撤销回来）。', [e.message, c.path]), { title: tr('恢复文件'), confirm: tr('仍然恢复'), danger: true })) return;
     try { await api(`/api/spaces/${state.space.id}/history/${c.id}/undo`, { method: 'POST', body: { force: true } }); toast(tr('已撤销')); } catch (err) { toast(err.message, 'error'); return; }
   }
   await loadHistory();
@@ -366,7 +366,7 @@ $('#filesBody').addEventListener('click', async (e) => {
       await sendChatNotes(state.space, renderFilesBody);
       break;
     case 'back':
-      if (v?.type === 'file' && v.draft !== v.content && !confirm(tr('有没保存的修改，确定离开吗？'))) return;
+      if (v?.type === 'file' && v.draft !== v.content && !await confirmDialog(tr('有没保存的修改，确定离开吗？'), { title: tr('放弃修改'), confirm: tr('放弃修改'), danger: true })) return;
       state.files.view = null; renderFilesBody(); break;
     case 'toggle-preview': v.preview = !v.preview; renderFilesBody(); break;
     case 'save-file': saveFile(); break;
@@ -409,4 +409,4 @@ export async function createFile(name) {
 
 // 两个面板放在最后注册（注册会立刻触发一次右侧栏重画，上面的变量要先定义好）
 register('panels', { id: 'files', label: tr('文件'), icon: ICON.files, order: 10, render: renderFilesPane });
-register('panels', { id: 'changes', label: tr('改动'), icon: ICON.transfer, order: 20, render: renderChangesPane });
+register('panels', { id: 'changes', label: tr('改动'), icon: ICON.changes, order: 20, render: renderChangesPane });

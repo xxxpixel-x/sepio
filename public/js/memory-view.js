@@ -1,7 +1,6 @@
 import { MEMORY_FILTERS, MEMORY_FILTER_LABELS, MEMORY_TYPE_LABELS, countMemoryFilters,
   filterMemoryEntries, formatMemoryOrigin, formatMemorySources } from './context-memory-format.js';
 import { enterPanel } from './files.js';
-import { mountParticles } from './particles.js';
 import { currentPanel, setPanelBadge, showPanel, toggleRightbar } from './rightbar.js';
 import { register } from './slots.js';
 import { $, ICON, api, esc, mascot, state, toast, tr } from './util.js';
@@ -107,7 +106,6 @@ export function revealMemorySource(seq) {
 let view = null;
 let pendingFocusId = null;
 let timer;
-let heroFx, emptyFx;
 
 function syncMemoryBadge(data) {
   const askCount = typeof data?.askCount === 'number'
@@ -146,14 +144,11 @@ function renderResults() {
     btn.setAttribute('aria-pressed', String(filter === btn.dataset.memoryFilter));
     $('.count', btn).textContent = counts[btn.dataset.memoryFilter];
   }
-  emptyFx?.stop();
-  emptyFx = null;
   const list = $('.mem-list', root);
   if (!data) { list.textContent = view.failed ? tr('暂时无法读取记忆库') : tr('加载中…'); return; }
   if (!counts.all) {
     list.innerHTML = `<div class="mem-empty"><div class="mem-empty-art">${mascot('empty', 40)}</div>
       <b>${tr('还没有整理出记忆条目')}</b><p>${tr('讨论或完成任务后，达成的决定、约束和结论会整理到这里')}</p></div>`;
-    emptyFx = mountParticles($('.mem-empty-art', list), { mode: 'ambient' });
     return;
   }
   const entries = filterMemoryEntries(data.entries, filter, search.value);
@@ -166,7 +161,7 @@ function updateStats(pane) {
   const writer = state.space?.members?.find((m) => m.id === data?.writerId);
   const writerLabel = writer ? writer.name : (data?.writerSource === 'global' ? tr('全局整理模型') : '');
   $('.mem-stats', pane.root).innerHTML = `<b>${esc(tr('{0} 条有效共识', [data.entries.filter((e) => (e.status ?? 'active') === 'active').length]))}</b>
-    ${writerLabel ? pill(tr('由 {0} 整理', [writerLabel])) : ''}${data?.organizing ? pill(tr('整理中…'), 'organizing') : ''}
+    ${writerLabel ? `<span class="mem-writer">· ${esc(tr('由 {0} 整理', [writerLabel]))}</span>` : ''}${data?.organizing ? pill(tr('整理中…'), 'organizing') : ''}
     ${data?.organizerError ? `<p class="mem-warn">${esc(data.organizerError)}</p>` : ''}`;
   const orgBtn = $('[data-memory-organize]', pane.root);
   if (orgBtn) orgBtn.disabled = !!data?.organizing || !!state.space?.archived;
@@ -242,19 +237,18 @@ function renderMemoryPane(body, { space }) {
   if (view?.id === space.id) return;
   disposeMemoryPane();
   body.innerHTML = `<section class="mem-pane"><header class="mem-hero">
-    <div class="mem-hero-art" aria-hidden="true"></div><div class="mem-hero-title"><h2>${tr('空间记忆库')}</h2>
+    <div class="mem-hero-title"><h2>${tr('空间记忆库')}</h2>
     <div class="mem-hero-actions">
       <button type="button" class="btn sm" data-memory-organize>${tr('立即整理')}</button>
       <button type="button" class="icon-btn" data-memory-refresh title="${tr('刷新')}" aria-label="${tr('刷新')}">${ICON.refresh}</button>
     </div></div>
     <div class="mem-stats"></div></header>
     <div class="mem-filters">${MEMORY_FILTERS.map((f) => `<button type="button" data-memory-filter="${f}">${esc(tr(MEMORY_FILTER_LABELS[f]))} <span class="count"></span></button>`).join('')}</div>
-    <input class="mem-search" type="search" placeholder="${tr('搜索编号、内容或主题…')}" aria-label="${tr('搜索编号、内容或主题…')}">
+    <input class="mem-search" type="search" placeholder="${tr('搜索编号、内容或主题')}" aria-label="${tr('搜索编号、内容或主题')}">
     <div class="mem-list"></div></section>`;
   const root = body.firstElementChild;
   const search = $('.mem-search', root);
   view = { id: space.id, root, search, filter: 'all', data: null, editing: null, request: 0 };
-  heroFx = mountParticles($('.mem-hero-art', root), { mode: 'ambient' });
   search.oninput = renderResults;
   root.onclick = ({ target }) => {
     const btn = target.closest('button');
@@ -294,9 +288,7 @@ function renderMemoryPane(body, { space }) {
 
 function disposeMemoryPane() {
   clearTimeout(timer);
-  heroFx?.stop();
-  emptyFx?.stop();
-  heroFx = emptyFx = view = pendingFocusId = null;
+  view = pendingFocusId = null;
 }
 
 window.addEventListener('sepio:space-event', ({ detail }) => {

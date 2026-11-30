@@ -63,12 +63,12 @@ export function memberEditor(container, members, onChange, { editing = false } =
       const ready = src ? st.available : st.ready; // 用接口时不需要登录这个 AI 自己的账号
       const current = choiceValue(m.engine, m.source);
       const defaultModel = src ? src.model : st.defaultModel;
-      return `<div class="member-row" data-i="${i}" style="--c:${esc(e.color || '#999')}">
+      return `<div class="member-row" data-i="${i}" style="--c:${esc(e.color || 'var(--muted)')}">
         <div class="member-top">
           <input data-k="name" value="${esc(m.name)}" maxlength="20" placeholder="${tr('名字')}">
           <select data-k="engine">${engineOptions(m).map(([v, label, ok]) => `<option value="${esc(v)}" ${v === current ? 'selected' : ''}>${esc(label)}${ok ? '' : tr('（未就绪）')}</option>`).join('')}</select>
-          <input data-k="model" value="${esc(m.model || '')}" list="models-${i}" placeholder="${esc(defaultModel ? tr('默认：{0}', [defaultModel]) : tr('默认模型'))}">
-          <datalist id="models-${i}">${models.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</datalist>
+          <input data-k="model" value="${esc(m.model || '')}" data-list="models-${i}" autocomplete="off" placeholder="${esc(defaultModel ? tr('默认：{0}', [defaultModel]) : tr('默认模型'))}">
+          <datalist id="models-${i}" hidden>${models.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</datalist>
           ${effortSelect(e, m)}
           <button class="icon-btn" type="button" data-act="del-member" title="${tr('移除')}" ${members.length <= 1 ? 'disabled' : ''}>${ICON.close}</button>
         </div>
@@ -77,7 +77,7 @@ export function memberEditor(container, members, onChange, { editing = false } =
           <textarea data-k="persona" maxlength="16000" rows="2" placeholder="${tr('例如：你负责挑毛病；或者：你是这份论文的审稿人')}">${esc(m.persona || '')}</textarea>
           ${editing ? `<div class="hint">${tr('修改设定后，这个 AI 会重开会话')}</div>` : ''}
           <div data-mounts></div>${(m.skills?.length && !e.skills || m.mcp?.length && !e.mcp) ? `<div class="hint">${tr('这个 AI 暂不支持 skill 和 MCP')}</div>` : ''}
-          <button class="btn sm ghost" type="button" data-act="save-role">${tr('存为角色卡')}</button></details>
+          <button class="btn sm quiet" type="button" data-act="save-role">${tr('存为角色卡')}</button></details>
       </div>`;
     }).join('')}</div>
     <button class="btn sm ghost" type="button" data-act="add-member" ${members.length >= 8 || !shownEngines().length ? 'disabled' : ''}>${ICON.plus}${tr('添加成员')}</button>
@@ -242,19 +242,14 @@ export async function openNewSpaceModal(opts = {}) {
             <div class="folder-row"><input id="nsFolder" placeholder="${tr('点右边按钮选择')}" readonly value="${esc(opts.folder || '')}"><button class="btn sm" type="button" data-act="pick">${tr('选择…')}</button></div></span></label>
         </div></div>
       <div class="field"><div class="label">${tr('AI 的权限')}</div><div class="choices" id="nsAccess"></div></div>
-      <details class="more-opts">
-        <summary>${tr('更多选项')}</summary>
-        <div data-for="task">${taskOptionsHtml(opts.task)}</div>
-        <div class="field" data-for="chat"><label for="nsTurns">${tr('每次最多来回几次')}</label>
-          <input id="nsTurns" type="number" min="1" max="30" value="6" class="w-num"></div>
-      </details></div>
+      <div data-for="task">${taskOptionsHtml(opts.task)}</div>
+      <div class="field" data-for="chat"><label for="nsTurns">${tr('每次最多来回几次')}</label>
+        <input id="nsTurns" type="number" min="1" max="30" value="6" class="w-num"></div></div>
     </div>
     <div class="modal-foot"><button class="btn" type="button" data-act="close">${tr('取消')}</button><button class="btn primary" type="button" data-act="create" id="nsCreate">${tr('创建')}</button></div>
   </div>`);
-  const moreOptions = $('.more-opts', dlg);
   const fieldError = (selector, message) => {
     const field = $(selector, dlg);
-    if (moreOptions.contains(field)) moreOptions.open = true;
     field.focus();
     toast(message, 'error');
   };

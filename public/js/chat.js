@@ -27,6 +27,7 @@ const stopWelcomeFx = () => { welcomeFx?.stop(); welcomeFx = null; };
 export function leaveSpace() {
   closeStream();
   hideSpaceMoreMenu();
+  hideMentionPop();
   resetRecap();
   trackNoteView(null);
   stopWelcomeFx();
@@ -36,6 +37,19 @@ export function leaveSpace() {
   $('#welcomeView').hidden = true;
 }
 
+async function loadWelcomeTeams() {
+  const box = $('#welcomeTeams');
+  if (!box) return;
+  try {
+    const teams = await api('/api/library/teams');
+    if ($('#welcomeView')?.hidden) return;
+    if (!Array.isArray(teams) || !teams.length) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    box.innerHTML = `<span class="wt-label">${esc(tr('从团队快速开始'))}</span>
+      <div class="wt-list">${teams.slice(0, 6).map((t) => `<button type="button" class="wt-chip" data-welcome-team="${esc(t.id)}">${ICON.teams}<span>${esc(t.name)}</span><small>${t.members?.length || 0}</small></button>`).join('')}</div>`;
+  } catch { box.hidden = true; }
+}
+
 export function showWelcome() {
   leaveSpace();
   $('#welcomeView').hidden = false;
@@ -43,6 +57,7 @@ export function showWelcome() {
   $('#mobileTitle').textContent = 'Sepio';
   document.title = 'Sepio';
   renderSpaceList();
+  void loadWelcomeTeams();
 }
 
 export function openSpace(id) {
@@ -241,6 +256,9 @@ export function renderComposer() {
   renderAttachments();
   renderOnlyTag();
   renderChatBar();
+  const mentionBtn = $('#mentionBtn');
+  if (mentionBtn) mentionBtn.hidden = sp.kind === 'task' || isSolo(sp);
+  hideMentionPop();
   input.placeholder = idle ? tr('说说下一轮想做什么，或问问协调者') : sp.kind === 'task' ? TASK_PLACEHOLDER : chatPlaceholder(isSolo(sp));
 }
 
@@ -263,7 +281,7 @@ function renderOnlyTag() {
   const m = onlyMember();
   onlyTag.hidden = !m;
   onlyTag.innerHTML = m ? `<span class="only-chip">${avatarHtml(m.engine, m.name, m.model)}<span>${tr('只问 {0}', [esc(m.name)])}</span>
-    <button type="button" data-only-clear title="${tr('取消')}" aria-label="${tr('取消')}">×</button></span>` : '';
+    <button type="button" data-only-clear title="${tr('取消')}" aria-label="${tr('取消')}">${ICON.close}</button></span>` : '';
 }
 onlyTag.addEventListener('click', (e) => { if (e.target.closest('[data-only-clear]')) { setOnly(null); input.focus(); } });
 
@@ -670,16 +688,139 @@ $('#messages').addEventListener('click', (e) => {
 // 右侧栏展开 / 收起、面板上的提醒变了：顶栏的开关按钮跟着变
 onRightbarChange(() => { if (state.space) renderHeader(); });
 
-// ---------------- 输入框 ----------------
+// ---------------- 输入框与 @ 点名 ----------------
 export const input = $('#input');
 const autosize = () => { input.style.height = 'auto'; input.style.height = `${Math.min(180, input.scrollHeight + 2)}px`; };
-input.addEventListener('input', autosize);
+
+let mentionMatches = [];
+let mentionIndex = 0;
+let mentionRange = null; // [start, end] in input.value
+
+function hideMentionPop() {
+  const pop = $('#mentionPop');
+  if (pop) { pop.hidden = true; pop.innerHTML = ''; }
+  mentionMatches = [];
+  mentionIndex = 0;
+  mentionRange = null;
+}
+
+function canMention() {
+  const sp = state.space;
+  return !!sp && sp.kind !== 'task' && !isSolo(sp) && !sp.archived;
+}
+
+function renderMentionPop(list, range) {
+  const pop = $('#mentionPop');
+  if (!pop || !list.length) { hideMentionPop(); return; }
+  mentionMatches = list;
+  mentionIndex = Math.max(0, Math.min(mentionIndex, list.length - 1));
+  mentionRange = range;
+  pop.hidden = false;
+  pop.innerHTML = list.map((m, i) => {
+    const e = engineOf(m.engine);
+    return `<button type="button" class="mention-opt${i === mentionIndex ? ' active' : ''}" role="option" aria-selected="${i === mentionIndex}" data-mention-idx="${i}">
+      ${avatarHtml(m.engine, m.name, m.model)}<b>${esc(m.name)}</b><span>${esc((m.source && m.engineLabel) || e?.label || m.engineLabel || '')}</span></button>`;
+  }).join('');
+}
+
+function applyMention(idx) {
+  const m = mentionMatches[idx];
+  if (!m) return;
+  const val = input.value;
+  const [start, end] = mentionRange || [input.selectionStart ?? val.length, input.selectionEnd ?? val.length];
+  const before = val.slice(0, start);
+  const after = val.slice(end);
+  const lead = before && !/\s$/.test(before) ? ' ' : '';
+  const insert = `${lead}@${m.name} `;
+  input.value = before + insert + after;
+  const pos = (before + insert).length;
+  hideMentionPop();
+  autosize();
+  input.focus();
+  input.setSelectionRange?.(pos, pos);
+}
+
+function syncMentionFromCaret() {
+  if (!canMention()) { hideMentionPop(); return; }
+  const pos = input.selectionStart ?? 0;
+  const before = input.value.slice(0, pos);
+  const m = before.match(/(?:^|\s)@([^\s@]*)$/);
+  if (!m) { hideMentionPop(); return; }
+  const q = m[1].toLowerCase();
+  const list = state.space.members.filter((mem) => !q || mem.name.toLowerCase().includes(q));
+  const atPos = pos - m[1].length - 1;
+  mentionIndex = 0;
+  renderMentionPop(list, [atPos, pos]);
+}
+
+input.addEventListener('input', () => { autosize(); syncMentionFromCaret(); });
+$('#mentionBtn')?.addEventListener('click', () => {
+  if (!canMention()) return;
+  const pop = $('#mentionPop');
+  if (pop && !pop.hidden) { hideMentionPop(); input.focus(); return; }
+  const pos = input.selectionStart ?? input.value.length;
+  mentionIndex = 0;
+  renderMentionPop(state.space.members, [pos, pos]);
+  input.focus();
+});
+$('#mentionPop')?.addEventListener('pointerdown', (e) => {
+  const opt = e.target.closest('[data-mention-idx]');
+  if (!opt) return;
+  e.preventDefault();
+  applyMention(Number(opt.dataset.mentionIdx));
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest?.('#mentionPop, #mentionBtn, #input')) hideMentionPop();
+});
+
 export function sendOnEnter(e, submit) {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
 }
 input.addEventListener('keydown', (e) => {
+  const pop = $('#mentionPop');
+  if (pop && !pop.hidden && mentionMatches.length) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      mentionIndex = (mentionIndex + step + mentionMatches.length) % mentionMatches.length;
+      renderMentionPop(mentionMatches, mentionRange);
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      applyMention(mentionIndex);
+      return;
+    }
+    if (e.key === 'Escape') { e.preventDefault(); hideMentionPop(); return; }
+  }
   if (e.key === 'Escape' && onlyMember()) { setOnly(null); return; }
   sendOnEnter(e, sendMessage);
+});
+
+// Markdown 代码块一键复制
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest?.('[data-copy-code]');
+  if (!btn) return;
+  const code = btn.closest('.code-block')?.querySelector('pre code')?.textContent ?? '';
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(code);
+    else {
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    btn.classList.add('copied');
+    btn.innerHTML = `${ICON.check}<span>${esc(tr('已复制'))}</span>`;
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      btn.classList.remove('copied');
+      btn.innerHTML = `${ICON.copy}<span>${esc(tr('复制'))}</span>`;
+    }, 1600);
+  } catch (err) { toast(err.message, 'error'); }
 });
 $('#sendBtn').addEventListener('click', sendMessage);
 $('#endedBar').addEventListener('click', (e) => {

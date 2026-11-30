@@ -30,38 +30,50 @@ export function spaceAccessOptions(selected, kind, { existing = false } = {}) {
 }
 const svg = (d, z = 16) => `<svg viewBox="0 0 24 24" width="${z}" height="${z}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 export const ICON = {
-  context: svg('<path d="m3 7 9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4"/>'),
-  memory: svg('<path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4-7 4V5a1 1 0 0 1 1-1zM9 8h6M9 11h4"/>'),
-  files: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
-  settings: svg('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'),
-  export: svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>'),
-  import: svg('<path d="M4 5h11a3 3 0 0 1 3 3v3M4 5v14h9M8 9h5M8 13h3"/><path d="M15 17h6M18 14l3 3-3 3"/>'),
-  close: svg('<path d="M6 6l12 12M18 6L6 18"/>', 15),
-  back: svg('<path d="M15 5l-7 7 7 7"/>'),
-  file: svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>', 14),
-  folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', 14),
-  chevron: svg('<path d="M9 6l6 6-6 6"/>', 12),
+  context: svg('<path d="M12 3.5 3.5 8 12 12.5 20.5 8 12 3.5z"/><path d="M3.5 12.5 12 17l8.5-4.5"/><path d="M3.5 17 12 21l8.5-4"/>'),
+  memory: svg('<path d="M5.5 5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v16l-6.5-3.6L5.5 21V5z"/><path d="M9 8h6M9 11.5h4"/>'),
+  files: svg('<path d="M3.5 7a2 2 0 0 1 2-2h4.2l1.8 2h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7z"/>'),
+  changes: svg('<path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z"/><path d="M14 3.5v5h5"/><path d="M9.5 12.5h5M12 10v5M9.5 17h5"/>'),
+  settings: svg('<path d="M4 6.5h9M17 6.5h3M4 12h4M12 12h8M4 17.5h11M19 17.5h1"/><circle cx="15" cy="6.5" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="17" cy="17.5" r="2"/>'),
+  export: svg('<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/>', 14),
+  import: svg('<path d="M5 5.5h10a2.5 2.5 0 0 1 2.5 2.5v3M5 5.5v13h8.5M8.5 9.5h5M8.5 13h3"/><path d="M14.5 17h6M18 14.2 20.8 17 18 19.8"/>'),
+  close: svg('<path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/>', 14),
+  back: svg('<path d="M14.5 5.5 8 12l6.5 6.5"/>'),
+  file: svg('<path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z"/><path d="M14 3.5v5h5"/>', 14),
+  folder: svg('<path d="M3.5 7a2 2 0 0 1 2-2h4.2l1.8 2h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7z"/>', 14),
+  chevron: svg('<path d="M9.5 6.5 15 12l-5.5 5.5"/>', 14),
   system: svg('<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>'),
-  light: svg('<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/>'),
+  light: svg('<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>'),
   dark: svg('<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>'),
-  plus: svg('<path d="M12 5v14M5 12h14"/>'),
-  // 空间的两类：聊天（对话气泡）、任务（勾选清单）
-  chat: svg('<path d="M20 12a7 7 0 0 1-10.4 6.1L4 20l1.9-5.1A7 7 0 1 1 20 12z"/>'),
-  task: svg('<path d="M10 6h10M10 12h10M10 18h10"/><path d="M3.5 6l1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11"/><circle cx="5" cy="18" r="1.2"/>'),
+  plus: svg('<path d="M12 5.5v13M5.5 12h13"/>'),
+  chat: svg('<path d="M19.5 11.5a7.5 7.5 0 0 1-11.2 6.5L4 19.5l1.5-4.3a7.5 7.5 0 1 1 14-3.7z"/>'),
+  threads: svg('<path d="M14 9.5a2 2 0 0 1-2 2H7.5L4 14.5V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2z"/><path d="M17 9.5h1a2 2 0 0 1 2 2V20l-3.2-2.8H12a2 2 0 0 1-2-2v-.7"/>'),
+  task: svg('<path d="M11 7h8.5M11 12h8.5M11 17h8.5"/><path d="M4.5 7l1.5 1.5L8.5 6"/><path d="M4.5 12l1.5 1.5L8.5 11"/><path d="M4.5 17l1.5 1.5L8.5 16"/>'),
+  backlog: svg('<path d="M4 13.5V6.5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7"/><path d="M4 13.5h4.5l1.4 2.3h4.2l1.4-2.3H20V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>'),
   lock: svg('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', 14),
-  alert: svg('<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.2v.1"/>', 14),
-  transfer: svg('<path d="M4 7h11M11 3l4 4-4 4"/><path d="M20 17H9M13 13l-4 4 4 4"/>'),
-  check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 14),
-  stop: svg('<rect x="7" y="7" width="10" height="10" rx="1.5"/>', 14),
-  collapse: svg('<path d="M6 15l6-6 6 6"/>', 14),
-  expand: svg('<path d="M6 9l6 6 6-6"/>', 14),
-  gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
-  library: svg('<path d="M5 4h4v16H5zM11 4h4v16h-4z"/><path d="M17.2 4.6l3.6 1 -3.9 14.8-3.6-1z"/>'),
+  alert: svg('<path d="M12 4 20.5 19h-17z"/><path d="M12 10v4M12 16.8v.1"/>', 14),
+  transfer: svg('<path d="M4.5 7.5h11.5M12.5 4l3.5 3.5-3.5 3.5"/><path d="M19.5 16.5H8M11.5 13 8 16.5 11.5 20"/>'),
+  check: svg('<path d="M5 12.5 9.5 17 19 7.5"/>', 14),
+  stop: svg('<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>', 14),
+  collapse: svg('<path d="M6.5 14.5 12 9l5.5 5.5"/>', 14),
+  expand: svg('<path d="M6.5 9.5 12 15l5.5-5.5"/>', 14),
+  gear: svg('<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2M12 18.5v2M4.6 7.8l1.7 1M17.7 15.2l1.7 1M4.6 16.2l1.7-1M17.7 8.8l1.7-1"/><circle cx="12" cy="12" r="6.5" stroke-dasharray="3.2 3.6"/>'),
+  library: svg('<rect x="4.5" y="4.5" width="4.5" height="15" rx="1"/><rect x="10.5" y="4.5" width="4.5" height="15" rx="1"/><path d="M16.5 5.2 20 6l-2.6 13.5-3.5-.8z"/>'),
+  roles: svg('<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="9.8" r="2.4"/><path d="M7.5 17.5a4.6 4.6 0 0 1 9 0"/>'),
+  teams: svg('<circle cx="9.2" cy="8.5" r="2.7"/><path d="M3.8 18.5a5.4 5.4 0 0 1 10.8 0"/><circle cx="16.5" cy="9.5" r="2.1"/><path d="M16.5 14a4.2 4.2 0 0 1 3.7 4.5"/>'),
+  extensions: svg('<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="M16.8 13.8v6M13.8 16.8h6"/>'),
+  marketplace: svg('<path d="M4 9.5 5.4 4.5h13.2L20 9.5"/><path d="M4 9.5a2.6 2.6 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.6 2.6 0 0 0 5.3 0"/><path d="M5.5 12v6.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V12"/><path d="M10 20v-4.5h4V20"/>'),
+  schedule: svg('<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>'),
   panel: svg('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M14.5 5v14"/>'),
-  external: svg('<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
-  refresh: svg('<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>'),
-  plug: svg('<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>'),
-  more: svg('<circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>'),
+  external: svg('<path d="M14.5 4.5h5v5M19.5 4.5l-8.5 8.5M18 13.5V18a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18V7.5A1.5 1.5 0 0 1 6 6h4.5"/>', 14),
+  refresh: svg('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5V9H15"/>'),
+  plug: svg('<path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0zM12 16v4.5"/>'),
+  more: svg('<circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"/>'),
+  attach: svg('<path d="M18.2 11.2 10.6 18.8a4.2 4.2 0 0 1-6-6l8.3-8.3a2.8 2.8 0 0 1 4 4l-8.1 8.1a1.4 1.4 0 0 1-2-2l7.2-7.2"/>'),
+  at: svg('<circle cx="12" cy="12" r="3.4"/><path d="M15.4 8.6v3.9a2.4 2.4 0 0 0 4.8 0V12a8.2 8.2 0 1 0-3.1 6.4"/>'),
+  copy: svg('<rect x="9" y="9" width="10.5" height="10.5" rx="2"/><path d="M5.5 15H5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 5 3.5h8.5A1.5 1.5 0 0 1 15 5v.5"/>', 14),
+  search: svg('<circle cx="11" cy="11" r="6.2"/><path d="M19.2 19.2 15.6 15.6"/>', 14),
+  calendar: svg('<rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M8 3.5v4M16 3.5v4M4 10h16"/>', 14),
 };
 /** Sepio 的小脸（public/brand）：'thinking' 是它自己在忙（协调者规划、整理导入），'empty' 是空状态。AI 成员思考时用粒子，不用它。 */
 export const mascot = (kind, size = 20) => `<img class="mascot" src="/brand/sepio-${kind}.svg" width="${size}" height="${size}" alt="">`;
@@ -70,11 +82,11 @@ export const emptyHtml = (text, cls = 'empty-files') => `<div class="${cls} empt
 /** 出错 / 需要注意的提示：小三角图标加文字（不用 ⚠ 字符）。 */
 export const errHtml = (text) => `<div class="err">${ICON.alert}<span>${esc(text)}</span></div>`;
 export const ACT_ICON = {
-  read: svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', 13),
-  edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>', 13),
-  search: svg('<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>', 13),
-  command: svg('<path d="M5 7l5 5-5 5M12 17h7"/>', 13),
-  tool: svg('<circle cx="12" cy="12" r="2.5"/>', 13),
+  read: svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', 14),
+  edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>', 14),
+  search: svg('<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>', 14),
+  command: svg('<path d="M5 7l5 5-5 5M12 17h7"/>', 14),
+  tool: svg('<circle cx="12" cy="12" r="2.5"/>', 14),
 };
 
 export const state = {
@@ -123,8 +135,48 @@ export function toast(text, level = 'info', action) {
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), action || level === 'error' ? 10000 : 3500);
 }
+export function confirmDialog(message, { title = tr('请确认'), confirm: confirmLabel = tr('确定'), cancel = tr('取消'), danger = false } = {}) {
+  if (typeof document === 'undefined' || !document.body) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'modal confirm-modal';
+    dlg.innerHTML = `<div class="modal-inner narrow">
+      <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" type="button" data-act="cancel" aria-label="${esc(tr('关闭'))}">${ICON.close}</button></div>
+      <div class="modal-body confirm-body">${esc(message)}</div>
+      <div class="modal-foot"><button class="btn" type="button" data-act="cancel">${esc(cancel)}</button><button class="btn ${danger ? 'primary danger' : 'primary'}" type="button" data-act="ok">${esc(confirmLabel)}</button></div>
+    </div>`;
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      dlg.close?.();
+      dlg.remove?.();
+      resolve(ok);
+    };
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(false); });
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) { done(false); return; }
+      const act = e.target.closest?.('[data-act]')?.dataset.act;
+      if (act === 'ok') done(true);
+      else if (act === 'cancel') done(false);
+    });
+    document.body.appendChild(dlg);
+    dlg.showModal?.();
+    dlg.querySelector?.('[data-act="ok"]')?.focus?.();
+  });
+}
 export function store(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); return true; } catch { return false; } }
 export function load(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } }
+export const getDensity = () => (load('rt:density') === 'compact' ? 'compact' : 'comfortable');
+export function applyDensity(mode) {
+  const next = mode === 'compact' ? 'compact' : 'comfortable';
+  if (typeof document !== 'undefined' && document.documentElement?.dataset) {
+    if (next === 'compact') document.documentElement.dataset.density = 'compact';
+    else delete document.documentElement.dataset.density;
+  }
+  store('rt:density', next);
+  return next;
+}
 export function relTime(ts) {
   const s = (Date.now() - ts) / 1000;
   if (s < 60) return tr('刚刚');
@@ -192,14 +244,15 @@ export function md(src) {
   while (i < lines.length) {
     const line = lines[i];
     let m;
-    if ((m = line.match(/^\s*(`{3,})/))) {
+    if ((m = line.match(/^\s*(`{3,})\s*([^\s`]*)/))) {
       flush();
+      const lang = m[2] || '';
       const buf = [];
       const close = new RegExp('^\\s*`{' + m[1].length + ',}\\s*$');
       i++;
       while (i < lines.length && !close.test(lines[i])) buf.push(lines[i++]);
       i++;
-      html += `<pre><code>${esc(buf.join('\n'))}</code></pre>`;
+      html += `<div class="code-block"><div class="code-head"><span class="code-lang">${esc(lang)}</span><button type="button" class="code-copy" data-copy-code aria-label="${esc(tr('复制代码'))}">${ICON.copy}<span>${esc(tr('复制'))}</span></button></div><pre><code>${esc(buf.join('\n'))}</code></pre></div>`;
     } else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
       flush(); html += '<hr>'; i++;
     } else if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {

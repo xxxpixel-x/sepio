@@ -5,8 +5,13 @@ import { list, onSlotsChange } from './slots.js';
 import { $, $$, ICON, esc, load, store, tr } from './util.js';
 
 const KEY = 'rt:rightbar';
+const MIN_W = 320;
+const MAX_W = 680;
+const DEFAULT_W = 400;
+const clampWidth = (w) => Math.max(MIN_W, Math.min(MAX_W, Math.round(Number(w) || DEFAULT_W)));
 const saved = load(KEY) || {};
 let open = saved.open ?? load('rt:filesOpen') ?? true;   // rt:filesOpen：旧版文件面板的开关
+let width = clampWidth(saved.width ?? DEFAULT_W);
 const lastPanel = { chat: 'files', task: 'plan', ...(saved.panels || {}) };
 // 按使用频率排列标签；放不下的收进「更多」
 const PANEL_ORDER = {
@@ -19,7 +24,12 @@ let overflowDefs = [];      // 被收进「更多」的面板定义
 const badges = new Map();   // 面板 id -> 数字 / 'dot'
 const listeners = new Set();
 
-const persist = () => store(KEY, { open, panels: lastPanel });
+const persist = () => store(KEY, { open, panels: lastPanel, width });
+function applyWidth(w) {
+  width = clampWidth(w);
+  document.documentElement?.style?.setProperty?.('--rb-w', `${width}px`);
+}
+applyWidth(width);
 const kindOf = (sp) => (sp?.kind === 'task' ? 'task' : 'chat');
 const panels = () => {
   if (!space) return [];
@@ -273,4 +283,50 @@ $('#rbClose').addEventListener('click', () => toggleRightbar(false));
 $('#rbClose').title = tr('收起侧栏');
 $('#rbClose').setAttribute('aria-label', tr('收起侧栏'));
 $('#rbClose').innerHTML = ICON.close;
+
+// 右侧栏拖拽调宽（320–680px），双击还原默认宽度
+const resizer = $('#rbResizer');
+if (resizer) {
+  resizer.title = tr('拖拽调整宽度，双击还原');
+  resizer.setAttribute('aria-label', tr('拖拽调整宽度，双击还原'));
+  let dragging = false;
+  let startX = 0;
+  let startW = width;
+  resizer.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || window.matchMedia?.('(max-width: 1180px)')?.matches) return;
+    dragging = true;
+    startX = e.clientX;
+    startW = width;
+    resizer.setPointerCapture?.(e.pointerId);
+    $('#app')?.classList?.add('rb-resizing');
+    e.preventDefault();
+  });
+  resizer.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    applyWidth(startW + (startX - e.clientX));
+  });
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.releasePointerCapture?.(e.pointerId);
+    $('#app')?.classList?.remove('rb-resizing');
+    persist();
+    if (rightbarOpen()) renderTabs();
+  };
+  resizer.addEventListener('pointerup', endDrag);
+  resizer.addEventListener('pointercancel', endDrag);
+  resizer.addEventListener('dblclick', () => {
+    applyWidth(DEFAULT_W);
+    persist();
+    if (rightbarOpen()) renderTabs();
+  });
+  resizer.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: 24, ArrowRight: -24 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    applyWidth(width + step);
+    persist();
+    if (rightbarOpen()) renderTabs();
+  });
+}
 onSlotsChange((slot) => { if (slot === 'panels') renderRightbar(); });

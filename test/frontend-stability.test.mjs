@@ -1132,3 +1132,131 @@ test('待议面板的未读点、来源、批量选择、卡片跳转和只读�
   assert.doesNotMatch(body.innerHTML, /class="idea-add"/);
   assert.doesNotMatch(tasks.decisionHtml(message), /decision-redo/);
 });
+
+test('资源库收进设置页导航，旧 #/library 路由兼容转入设置', async t => {
+  await import('../public/js/settings/general.js');
+  await import('../public/js/library/roles.js');
+  await import('../public/js/library/extensions.js');
+  const { pageRoute, showPage, hidePage, currentPage } = await import('../public/js/pages.js');
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="libraryBtn"/);
+  assert.deepEqual(pageRoute('#/library'), { page: 'settings', id: 'roles' });
+  assert.deepEqual(pageRoute('#/library/extensions'), { page: 'settings', id: 'extensions' });
+  assert.deepEqual(pageRoute('#/settings/roles'), { page: 'settings', id: 'roles' });
+
+  const previousLocation = globalThis.location;
+  const previousHistory = globalThis.history;
+  const replaced = [];
+  globalThis.location = { hash: '#/library/extensions' };
+  globalThis.history = { replaceState(_s, _t, url) { replaced.push(url); globalThis.location.hash = url; } };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ skills: [], mcp: [] }));
+  t.after(() => {
+    hidePage();
+    if (previousLocation === undefined) delete globalThis.location; else globalThis.location = previousLocation;
+    if (previousHistory === undefined) delete globalThis.history; else globalThis.history = previousHistory;
+  });
+
+  assert.equal(showPage('settings', 'extensions'), true);
+  assert.equal(currentPage(), 'settings');
+  assert.deepEqual(replaced, ['#/settings/extensions']);
+  const nav = element('#pageView').innerHTML;
+  assert.match(nav, /class="page-nav-group"[^>]*>资源库</);
+  assert.match(nav, /href="#\/settings\/general"/);
+  assert.match(nav, /href="#\/settings\/roles"/);
+  assert.match(nav, /href="#\/settings\/extensions"[^>]*aria-current="page"/);
+});
+
+test('紧凑密度切换、代码块复制头与侧栏空间筛选正常工作', async (t) => {
+  const { applyDensity, getDensity, md } = await import('../public/js/util.js');
+  const { renderSpaceList } = await import('../public/js/sidebar.js');
+  const prevStorage = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)) };
+  const prevSpaces = state.spaces;
+  t.after(() => {
+    applyDensity('comfortable');
+    state.spaces = prevSpaces;
+    element('#spaceSearch').value = '';
+    element('#spaceSearch').dispatchEvent(new Event('input'));
+    const allPill = { dataset: { sf: 'all' }, closest: s => s === '[data-sf]' ? allPill : null };
+    const ev = new Event('click');
+    Object.defineProperty(ev, 'target', { value: allPill });
+    element('#spaceKindFilter').dispatchEvent(ev);
+    if (prevStorage === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevStorage;
+  });
+
+  assert.equal(getDensity(), 'comfortable');
+  assert.equal(applyDensity('compact'), 'compact');
+  assert.equal(document.documentElement.dataset.density, 'compact');
+  assert.equal(getDensity(), 'compact');
+  assert.equal(applyDensity('comfortable'), 'comfortable');
+  assert.equal(document.documentElement.dataset.density, undefined);
+
+  const codeHtml = md('```js\nconst a = 1;\n```');
+  assert.match(codeHtml, /class="code-block"[\s\S]*class="code-lang">js<\/span>[\s\S]*data-copy-code[\s\S]*<pre><code>const a = 1;<\/code><\/pre>/);
+
+  state.spaces = [{ id: 's1', kind: 'chat', title: 'Alpha', preview: 'hello', updatedAt: Date.now() }];
+  renderSpaceList();
+  assert.equal(element('#sideFilter').hidden, true);
+
+  state.spaces = [
+    { id: 's1', kind: 'chat', title: 'Alpha', preview: 'hello', updatedAt: Date.now() },
+    { id: 's2', kind: 'task', title: 'Beta', preview: 'world', updatedAt: Date.now() },
+  ];
+  renderSpaceList();
+  assert.equal(element('#sideFilter').hidden, false);
+  assert.match(element('#spaceList').innerHTML, /Alpha[\s\S]*Beta/);
+
+  element('#spaceSearch').value = 'beta';
+  element('#spaceSearch').dispatchEvent(new Event('input'));
+  assert.match(element('#spaceList').innerHTML, /Beta/);
+  assert.doesNotMatch(element('#spaceList').innerHTML, /Alpha/);
+
+  element('#spaceSearch').value = '';
+  element('#spaceSearch').dispatchEvent(new Event('input'));
+  const chatPill = { dataset: { sf: 'chat' }, closest: s => s === '[data-sf]' ? chatPill : null };
+  const ev = new Event('click');
+  Object.defineProperty(ev, 'target', { value: chatPill });
+  element('#spaceKindFilter').dispatchEvent(ev);
+  assert.match(element('#spaceList').innerHTML, /Alpha/);
+  assert.doesNotMatch(element('#spaceList').innerHTML, /Beta/);
+});
+
+test('新建空间直接展开原更多选项，confirmDialog 替代系统原生 confirm 弹窗', async (t) => {
+  const { readFile } = await import('node:fs/promises');
+  const { confirmDialog } = await import('../public/js/util.js');
+  const formSrc = await readFile(new URL('../public/js/space-form.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(formSrc, /class="more-opts"/);
+  assert.match(formSrc, /data-list="models-/);
+
+  const appended = [];
+  const origBody = document.body;
+  const origCreate = document.createElement;
+  document.body = { appendChild(node) { appended.push(node); } };
+  document.createElement = () => {
+    const dlg = new Element();
+    dlg.close = () => { dlg.closed = true; };
+    dlg.remove = () => { dlg.removed = true; };
+    dlg.showModal = () => { dlg.opened = true; };
+    return dlg;
+  };
+  t.after(() => { document.body = origBody; document.createElement = origCreate; });
+
+  const p1 = confirmDialog('确认删除？', { title: '删除', confirm: '删除', danger: true });
+  const dlg1 = appended.at(-1);
+  assert.equal(dlg1.opened, true);
+  assert.match(dlg1.innerHTML, /confirm-body[\s\S]*确认删除？[\s\S]*btn primary danger/);
+  const okEv = new Event('click');
+  Object.defineProperty(okEv, 'target', { value: { closest: (s) => s === '[data-act]' ? { dataset: { act: 'ok' } } : null } });
+  dlg1.dispatchEvent(okEv);
+  assert.equal(await p1, true);
+  assert.equal(dlg1.removed, true);
+
+  const p2 = confirmDialog('放弃修改？');
+  const dlg2 = appended.at(-1);
+  const cancelEv = new Event('cancel', { cancelable: true });
+  dlg2.dispatchEvent(cancelEv);
+  assert.equal(await p2, false);
+  assert.equal(dlg2.removed, true);
+});

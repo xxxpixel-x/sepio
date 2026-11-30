@@ -4,6 +4,7 @@ const apiToken = ipcRenderer.sendSync('get-api-token');
 
 contextBridge.exposeInMainWorld('desktop', {
   apiToken,
+  platform: process.platform,
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
   getTheme: () => ipcRenderer.invoke('get-theme'),
   setTheme: (t) => ipcRenderer.invoke('set-theme', t),

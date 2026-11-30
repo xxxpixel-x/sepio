@@ -8,7 +8,7 @@ import { currentPanel, setPanelBadge, showPanel } from './rightbar.js';
 import { register } from './slots.js';
 import { discussButton } from './threads.js';
 import { disputeChoices, disputeHtml, updateDisputeButton } from './plan-dispute.js';
-import { $, $$, ICON, api, changeCountsHtml, clock, diffHtml, errHtml, esc, getLanguage, mascot, md, state, toast, tr } from './util.js';
+import { $, $$, ICON, api, changeCountsHtml, clock, confirmDialog, diffHtml, errHtml, esc, getLanguage, mascot, md, state, toast, tr } from './util.js';
 
 const RUN_STATUS = { planning: tr('规划中'), clarifying: tr('等你回答问题'), dispute: tr('等你裁决分歧'), plan_review: tr('等你确认计划'), executing: tr('执行中'), summarizing: tr('协调者在写总结'), done: tr('做完了'), failed: tr('没有完成规划'), cancelled: tr('已取消') };
 const T_STATUS = { pending: tr('等前置任务'), ready: tr('排队中'), running: tr('进行中'), verifying: tr('验证中'), review: tr('待你审查'), approved: tr('已通过'), failed: tr('失败'), blocked: tr('等你回答'), skipped: tr('已跳过'), cancelled: tr('已取消') };
@@ -109,7 +109,7 @@ function planListHtml() {
   const assume = assumptionsHtml(r);
   return `<div class="plan-head ${runNeedsYou(r) ? 'needs' : ''}">
       <div class="ph-top"><span class="ts-state">${r.closed ? outcomeText(r) : runState(r)}</span>${live.length ? `<span class="ts-count">${tr('{0}/{1} 通过', [ok, live.length])}</span>` : ''}</div>
-      ${live.length ? `<span class="ts-bar"><i style="width:${Math.round((settled / live.length) * 100)}%"></i></span>` : ''}
+      ${live.length ? `<span class="ts-bar"><i style="--progress:${(settled / live.length).toFixed(4)}"></i></span>` : ''}
       <div class="ph-meta"><span class="ts-mode" title="${r.mode === 'git' ? tr('每个子任务在独立副本里进行，通过审查后合并') : tr('子任务按顺序直接修改共享文件夹')}">${r.mode === 'git' ? tr('并行 · {0}', [esc(r.git?.baseBranch || 'git')]) : tr('依次修改')}</span>${r.thinking ? `<span>${tr(' · 协调者在看你的消息')}</span>` : ''}</div>
       ${btns.length ? `<div class="ph-actions">${btns.join('')}</div>` : ''}
     </div>${(r.stops || []).map(s => `<div class="note">${esc(s.message)}</div>`).join('')}${criteriaHtml(r.acceptance)}${assume ? `<div class="ph-assume">${assume}</div>` : ''}${rows}`;
@@ -281,7 +281,7 @@ function acceptanceEditor(r, task) {
   const label = task ? esc(task.id) + ' · ' + tr('子任务验收标准') : tr('验收标准');
   const attr = task ? `data-task-acceptance="${esc(task.id)}"` : 'data-acceptance';
   const items = (task || r).acceptance || [];
-  return `<label class="field">${label}<textarea rows="${task ? 2 : 3}" ${attr} data-keep="criteria-${r.id}-${r.planVersion}-${esc(task?.id || '')}" placeholder="${tr('一行一条')}">${esc(items.join('\n'))}</textarea></label>`;
+  return `<label class="field"><span class="label">${label}</span><textarea rows="${task ? 2 : 3}" ${attr} data-keep="criteria-${r.id}-${r.planVersion}-${esc(task?.id || '')}" placeholder="${tr('一行一条')}">${esc(items.join('\n'))}</textarea></label>`;
 }
 
 function checkOptions(r, commands, group) {
@@ -352,9 +352,9 @@ function planEditorRows() {
       <select data-pe="assigneeId">${executors(sp.run).map((m) => `<option value="${esc(m.id)}" ${m.id === t.assigneeId ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
       <button class="icon-btn" type="button" data-tact="pe-del" title="${tr('删除')}">${ICON.close}</button></div>
     <textarea data-pe="spec" rows="3" placeholder="${tr('说明：目标、要改什么、限制、怎样算完成')}">${esc(t.spec)}</textarea>
-    ${sp.run.tasks.some(task => task.id === t.id) ? discussButton('taskId', t.id, sp.run.id) : ''}
-    <label class="field">${tr('子任务验收标准')}<textarea data-pe="acceptance" rows="2" placeholder="${tr('一行一条')}">${esc(t.acceptance)}</textarea></label>
-    ${planDraft.tasks.length > 1 ? `<div class="deps">${tr('依赖：{0}', [planDraft.tasks.filter((o) => o.id !== t.id).map((o) => `<label><input type="checkbox" data-dep="${esc(o.id)}" ${t.deps.includes(o.id) ? 'checked' : ''}>${esc(o.id)}</label>`).join('')])}</div>` : ''}
+    <label class="field"><span class="label">${tr('子任务验收标准')}</span><textarea data-pe="acceptance" rows="2" placeholder="${tr('一行一条')}">${esc(t.acceptance)}</textarea></label>
+    <div class="pe-foot">${planDraft.tasks.length > 1 ? `<div class="deps">${tr('依赖：{0}', [planDraft.tasks.filter((o) => o.id !== t.id).map((o) => `<label><input type="checkbox" data-dep="${esc(o.id)}" ${t.deps.includes(o.id) ? 'checked' : ''}>${esc(o.id)}</label>`).join('')])}</div>` : '<span></span>'}
+      ${sp.run.tasks.some(task => task.id === t.id) ? discussButton('taskId', t.id, sp.run.id) : ''}</div>
   </div>`).join('');
 }
 
@@ -820,7 +820,7 @@ async function onTaskAction(b, root) {
         break;
       }
       case 'undo-task': {
-        if (!confirm(tr('撤销这个子任务对文件做的全部改动吗？'))) return;
+        if (!await confirmDialog(tr('撤销这个子任务对文件做的全部改动吗？'), { title: tr('撤销改动'), confirm: tr('撤销改动'), danger: true })) return;
         const { keptFiles } = await runAction('undo-task', { taskId });
         if (keptFiles?.length) toast(tr('这些文件未撤销，保留了当前版本：{0}', [keptFiles.join(tr('、'))]), 'error');
         loadFiles(); loadHistory();

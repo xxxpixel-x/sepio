@@ -26,7 +26,17 @@ if (process.platform !== 'win32') {
 const UI_FILE = path.join(DATA_DIR, 'ui.json'); // 界面偏好（主题）
 const THEMES = ['system', 'light', 'dark'];
 const readUi = () => { try { return JSON.parse(fs.readFileSync(UI_FILE, 'utf8')); } catch { return {}; } };
-const windowBg = () => (nativeTheme.shouldUseDarkColors ? '#262624' : '#faf9f7');
+const windowBg = () => (nativeTheme.shouldUseDarkColors ? '#101715' : '#f6f9f8');
+const titlebarOverlay = () => ({
+  color: '#00000000',
+  symbolColor: nativeTheme.shouldUseDarkColors ? '#a5b8b2' : '#475954',
+  height: 35,
+});
+const syncWindowChrome = () => {
+  if (!win || win.isDestroyed()) return;
+  win.setBackgroundColor(windowBg());
+  if (process.platform !== 'darwin') win.setTitleBarOverlay?.(titlebarOverlay());
+};
 
 // 窗口其实由 electron.exe 打开。给它自己的应用身份和图标，任务栏才显示 Sepio，固定到任务栏后也从 Sepio.exe 重新打开
 const APP_ID = 'Sepio.Desktop';
@@ -55,6 +65,9 @@ async function createWindow(url) {
     icon: ICON,
     backgroundColor: windowBg(),
     autoHideMenuBar: true,
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 11 } }
+      : { titleBarStyle: 'hidden', titleBarOverlay: titlebarOverlay() }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -95,6 +108,22 @@ async function createWindow(url) {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F12') win.webContents.toggleDevTools();
     if ((input.control || input.meta) && input.key.toLowerCase() === 'r') win.webContents.reload();
+  });
+  // 选中正文或输入框内右键：提供本地化的剪切 / 复制 / 粘贴 / 全选菜单
+  win.webContents.on('context-menu', (_e, params) => {
+    const items = [];
+    if (params.isEditable) {
+      if (params.editFlags.canCut) items.push({ label: tr('剪切'), role: 'cut' });
+      if (params.editFlags.canCopy) items.push({ label: tr('复制'), role: 'copy' });
+      if (params.editFlags.canPaste) items.push({ label: tr('粘贴'), role: 'paste' });
+      if (params.editFlags.canSelectAll) {
+        if (items.length) items.push({ type: 'separator' });
+        items.push({ label: tr('全选'), role: 'selectAll' });
+      }
+    } else if (params.selectionText?.trim()) {
+      items.push({ label: tr('复制'), role: 'copy' });
+    }
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
   });
   await win.webContents.session.cookies.set({ url, name: srv.cookieName, value: cookieToken, httpOnly: true, sameSite: 'strict', path: '/api' });
   await win.loadURL(url);
@@ -211,9 +240,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('set-theme', (_e, t) => {
     if (!THEMES.includes(t) || nativeTheme.themeSource === t) return;
     nativeTheme.themeSource = t; // 页面里的 prefers-color-scheme 也跟着变
-    win?.setBackgroundColor(windowBg());
+    syncWindowChrome();
     try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(UI_FILE, JSON.stringify({ ...readUi(), theme: t })); } catch { /* 记不住也不影响使用 */ }
   });
+  nativeTheme.on?.('updated', syncWindowChrome);
 
   console.log(tr('Sepio 桌面版已启动：{0}', [srv.url]));
   await createWindow(srv.url);

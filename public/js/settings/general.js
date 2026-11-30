@@ -1,7 +1,7 @@
 import { applyTheme, theme } from '../sidebar.js';
 import { AUTO_HANDOFF_PRESETS, normalizeAutoHandoffPct } from '../context-memory-format.js';
 import { register } from '../slots.js';
-import { $, $$, ICON, api, esc, state, toast, tr } from '../util.js';
+import { $, $$, ICON, api, applyDensity, esc, getDensity, state, toast, tr } from '../util.js';
 
 async function render(el) {
   let settings;
@@ -10,6 +10,7 @@ async function render(el) {
 
   const languages = [['system', tr('跟随系统')], ['zh', '中文'], ['en', 'English']];
   const themes = [['system', tr('跟随系统')], ['light', tr('浅色')], ['dark', tr('深色')]];
+  const densities = [['comfortable', tr('舒适')], ['compact', tr('紧凑')]];
   const toggles = [['notify', tr('AI 做完或等你处理时提醒我')], ['keepAwake', tr('AI 工作时不让电脑睡眠')]];
   let currentAutoHandoff = normalizeAutoHandoffPct(settings.autoHandoffPct);
   const thresholds = [...new Set([...AUTO_HANDOFF_PRESETS, currentAutoHandoff])].sort((a, b) => a - b);
@@ -23,57 +24,80 @@ async function render(el) {
     organizerChoices.push([currentOrganizer, tr('{0}（已失效）', [currentOrganizer])]);
   }
   el.innerHTML = `<section class="set-group">
-    <div class="set-row">
-      <label class="set-label" for="appLanguage">${esc(tr('语言'))}</label>
-      <div class="set-control"><select id="appLanguage">
-        ${languages.map(([value, label]) => `<option value="${esc(value)}" ${value === settings.language ? 'selected' : ''}>${esc(label)}</option>`).join('')}
-      </select></div>
+    <h3 class="set-group-title"><span>${esc(tr('界面'))}</span></h3>
+    <div class="set-list">
+      <div class="set-row">
+        <label class="set-label" for="appLanguage">${esc(tr('语言'))}</label>
+        <div class="set-control"><select id="appLanguage">
+          ${languages.map(([value, label]) => `<option value="${esc(value)}" ${value === settings.language ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+        </select></div>
+      </div>
+      <div class="set-row">
+        <span class="set-label">${esc(tr('外观'))}</span>
+        <div class="set-control"><div class="seg" role="radiogroup" aria-label="${esc(tr('外观'))}">
+          ${themes.map(([value, label]) => `<button type="button" class="seg-btn" role="radio" data-theme-opt="${esc(value)}">${esc(label)}</button>`).join('')}
+        </div></div>
+      </div>
+      <div class="set-row">
+        <span class="set-label">${esc(tr('界面密度'))}</span>
+        <div class="set-control"><div class="seg" role="radiogroup" aria-label="${esc(tr('界面密度'))}">
+          ${densities.map(([value, label]) => `<button type="button" class="seg-btn" role="radio" data-density-opt="${esc(value)}">${esc(label)}</button>`).join('')}
+        </div></div>
+      </div>
     </div>
-    <div class="set-row">
-      <span class="set-label">${esc(tr('外观'))}</span>
-      <div class="set-control"><div class="seg" role="radiogroup" aria-label="${esc(tr('外观'))}">
-        ${themes.map(([value, label]) => `<button type="button" class="seg-btn" role="radio" data-theme-opt="${esc(value)}">${esc(label)}</button>`).join('')}
-      </div></div>
+  </section>
+  <section class="set-group">
+    <h3 class="set-group-title"><span>${esc(tr('上下文与记忆'))}</span></h3>
+    <div class="set-list">
+      <div class="set-row">
+        <label class="set-label" for="autoHandoffPct">${tr('上下文达到此比例时自动交接')}</label>
+        <div class="set-control"><select id="autoHandoffPct">${thresholds.map((v) =>
+          `<option value="${v}" ${v === currentAutoHandoff ? 'selected' : ''}>${v === 0 ? tr('不自动交接') : v === 50 ? tr('{0}%（默认）', [v]) : v + '%'}</option>`).join('')}</select></div>
+      </div>
+      <div class="set-row">
+        <label class="set-label" for="memoryOrganizer">${tr('全局记忆整理模型（推荐便宜 API）')}</label>
+        <div class="set-control"><select id="memoryOrganizer">${organizerChoices.map(([value, label]) =>
+          `<option value="${esc(value)}" ${value === currentOrganizer ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></div>
+      </div>
     </div>
-    <div class="set-row">
-      <label class="set-label" for="autoHandoffPct">${tr('上下文达到此比例时自动交接')}</label>
-      <div class="set-control"><select id="autoHandoffPct">${thresholds.map((v) =>
-        `<option value="${v}" ${v === currentAutoHandoff ? 'selected' : ''}>${v === 0 ? tr('不自动交接') : v === 50 ? tr('{0}%（默认）', [v]) : v + '%'}</option>`).join('')}</select></div>
+  </section>
+  ${state.app.desktop ? `<section class="set-group">
+    <h3 class="set-group-title"><span>${esc(tr('桌面行为'))}</span></h3>
+    <div class="set-list">
+      ${toggles.map(([key, label]) => `<div class="set-row">
+        <span class="set-label" id="${esc(key)}-label">${esc(label)}</span>
+        <div class="set-control"><label class="switch">
+          <input type="checkbox" role="switch" aria-labelledby="${esc(key)}-label" data-toggle="${esc(key)}" ${settings[key] ? 'checked' : ''}><i aria-hidden="true"></i>
+        </label></div>
+      </div>`).join('')}
     </div>
-    <div class="set-row">
-      <label class="set-label" for="memoryOrganizer">${tr('全局记忆整理模型（推荐便宜 API）')}</label>
-      <div class="set-control"><select id="memoryOrganizer">${organizerChoices.map(([value, label]) =>
-        `<option value="${esc(value)}" ${value === currentOrganizer ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></div>
-    </div>
-    ${state.app.desktop ? toggles.map(([key, label]) => `<div class="set-row">
-      <span class="set-label" id="${esc(key)}-label">${esc(label)}</span>
-      <div class="set-control"><label class="switch">
-        <input type="checkbox" role="switch" aria-labelledby="${esc(key)}-label" data-toggle="${esc(key)}" ${settings[key] ? 'checked' : ''}><i aria-hidden="true"></i>
-      </label></div>
-    </div>`).join('') : ''}
-  </section>`;
+  </section>` : ''}`;
 
-  const buttons = $$('[data-theme-opt]', el);
-  function syncTheme() {
-    for (const button of buttons) {
-      const selected = button.dataset.themeOpt === theme;
-      button.classList.toggle('on', selected);
-      button.setAttribute('aria-checked', String(selected));
-      button.tabIndex = selected ? 0 : -1;
-    }
-  }
-  syncTheme();
-  for (const [index, button] of buttons.entries()) {
-    button.onclick = () => { applyTheme(button.dataset.themeOpt); syncTheme(); };
-    button.onkeydown = (event) => {
-      const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
-      if (!step) return;
-      event.preventDefault();
-      const next = buttons[(index + step + buttons.length) % buttons.length];
-      next.click();
-      next.focus();
+  const bindRadioGroup = (buttons, getCurrent, onPick) => {
+    const sync = () => {
+      const cur = getCurrent();
+      for (const button of buttons) {
+        const selected = button.dataset.themeOpt === cur || button.dataset.densityOpt === cur;
+        button.classList.toggle('on', selected);
+        button.setAttribute('aria-checked', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+      }
     };
-  }
+    sync();
+    for (const [index, button] of buttons.entries()) {
+      button.onclick = () => { onPick(button.dataset.themeOpt || button.dataset.densityOpt); sync(); };
+      button.onkeydown = (event) => {
+        const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const next = buttons[(index + step + buttons.length) % buttons.length];
+        next.click();
+        next.focus();
+      };
+    }
+  };
+  bindRadioGroup($$('[data-theme-opt]', el), () => theme, applyTheme);
+  bindRadioGroup($$('[data-density-opt]', el), getDensity, applyDensity);
 
   $('#appLanguage', el).onchange = async ({ target }) => {
     target.disabled = true;

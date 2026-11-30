@@ -4,7 +4,7 @@ import { currentPanel, renderPanelBody, setPanelBadge, showPanel } from './right
 import { register } from './slots.js';
 import { runAction } from './tasks.js';
 import { discussButton } from './threads.js';
-import { $, $$, ICON, esc, load, state, store, toast, tr } from './util.js';
+import { $, $$, ICON, emptyHtml, esc, load, state, store, toast, tr } from './util.js';
 
 const seenKey = sp => 'rt:backlog-seen:' + sp.id;
 let pendingFocus;
@@ -28,7 +28,7 @@ function row(item, sp, checked) {
   const discuss = discussButton('ideaId', item.id);
   const actions = (edit ? `<button type="button" class="btn sm" data-idea="next" ${open ? '' : 'disabled'}>${tr('下一轮做')}</button>
       <button type="button" class="btn sm" data-idea="now" ${sp.run?.closed ? 'disabled' : ''}>${tr('加进这一轮')}</button>
-      <button type="button" class="btn sm ghost" data-idea="drop">${tr('不做')}</button>` : '') + discuss;
+      <button type="button" class="btn sm quiet" data-idea="drop">${tr('不做')}</button>` : '') + discuss;
   return `<article class="idea-row" data-idea-id="${id}" tabindex="-1">
     <label>${edit && open ? `<input type="checkbox" data-idea-check value="${id}" ${checked.has(item.id) ? 'checked' : ''}>` : ''}<span>${esc(item.text)}</span></label>
     <small class="hint">${esc(info)}</small>
@@ -59,7 +59,7 @@ function render(body, { space: sp }) {
   }
   const checked = new Set(selected(root));
   const open = items.filter(i => i.status === 'open'), handled = items.filter(i => i.status !== 'open');
-  $('[data-idea-list]', root).innerHTML = open.length ? open.map(i => row(i, sp, checked)).join('') : `<p class="hint">${tr('暂无待议事项')}</p>`;
+  $('[data-idea-list]', root).innerHTML = open.length ? open.map(i => row(i, sp, checked)).join('') : emptyHtml(tr('暂无待议事项'));
   const details = $('[data-handled]', root);
   details.hidden = !handled.length;
   $('summary', details).textContent = tr('已处理（{0}）', [handled.length]);
@@ -78,7 +78,7 @@ function render(body, { space: sp }) {
     }
   }
 }
-register('panels', { id: 'backlog', label: tr('待议'), icon: ICON.task, order: 31, when: ctx => ctx.space?.kind === 'task', render,
+register('panels', { id: 'backlog', label: tr('待议'), icon: ICON.backlog, order: 31, when: ctx => ctx.space?.kind === 'task', render,
   dispose() { pendingFocus = null; } });
 
 export function refreshBacklog(sp, changed = false) {

@@ -1,8 +1,8 @@
+import { closeCalendar, openCalendar } from './controls.js';
 import { register } from './slots.js';
-import { $, $$, ICON, api, clock, emptyHtml, esc, getLanguage, spaceAccessOptions, state, toast, tr } from './util.js';
+import { $, $$, ICON, api, clock, confirmDialog, emptyHtml, esc, getLanguage, spaceAccessOptions, state, toast, tr } from './util.js';
 
 const schedulesUrl = '/api/schedules';
-const clockIcon = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2.5"/></svg>';
 const weekdays = [[1, '一'], [2, '二'], [3, '三'], [4, '四'], [5, '五'], [6, '六'], [0, '日']];
 
 function dateTime(at, shortToday = false) {
@@ -164,16 +164,30 @@ function createEditor(space, schedule, close, saved, spaces) {
   const actions = [...(taskOnly ? [] : [['message', '发一条消息']]), ['task', '新建任务空间'], ['propose', '找可以改进的地方']];
   const memberOptions = (target, id) => `<option value="">${esc(tr('验证成员（默认）'))}</option>` +
     (spaces.get(target)?.members || []).map(m => `<option value="${esc(m.id)}"${m.id === id ? ' selected' : ''}>${esc(m.name)}</option>`).join('');
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const timeSelects = (prefix, hhmm) => {
+    const [h = '09', m = '00'] = String(hhmm || '09:00').split(':');
+    const hrs = Array.from({ length: 24 }, (_, i) => pad2(i));
+    const mins = Array.from({ length: 60 }, (_, i) => pad2(i));
+    return `<span class="time-pick"><select data-tp-h="${prefix}" aria-label="${esc(tr('时'))}">${hrs.map((v) => `<option value="${v}"${v === h ? ' selected' : ''}>${v}</option>`).join('')}</select><span class="tp-sep">:</span><select data-tp-m="${prefix}" aria-label="${esc(tr('分'))}">${mins.map((v) => `<option value="${v}"${v === m ? ' selected' : ''}>${v}</option>`).join('')}</select></span>`;
+  };
+  const [initOnceDate, initOnceTime] = once.split('T');
+  let onceDate = initOnceDate;
+  const weeklyTime = rule?.time || '09:00';
   const form = document.createElement('form');
   form.className = 'schedule-editor';
   form.noValidate = true;
   form.innerHTML = `<div class="field"><span class="label">${esc(tr('时间'))}</span>
     ${segment('rule', '时间', [['once', '一次'], ['weekly', '每周'], ['interval', '每隔']])}
-    <div class="schedule-inputs" data-pane="once"><input type="datetime-local" name="at" value="${esc(once)}" aria-label="${esc(tr('运行时间'))}"></div>
+    <div class="schedule-inputs" data-pane="once">
+      <input type="hidden" name="at" value="${esc(once)}">
+      <button type="button" class="date-pick" data-date-trigger aria-label="${esc(tr('选择日期'))}">${ICON.calendar}<span>${esc(onceDate)}</span></button>
+      ${timeSelects('once', initOnceTime)}</div>
     <div class="schedule-inputs" data-pane="weekly">
       <div class="schedule-days">${weekdays.map(([day, label]) => `<button type="button" data-day="${esc(day)}"
         aria-label="${esc(tr('周{0}', [tr(label)]))}">${esc(tr(label))}</button>`).join('')}</div>
-      <input type="time" name="time" value="${esc(rule?.time || '09:00')}" aria-label="${esc(tr('运行时间'))}"></div>
+      <input type="hidden" name="time" value="${esc(weeklyTime)}">
+      ${timeSelects('weekly', weeklyTime)}</div>
     <div class="schedule-inputs" data-pane="interval">
       <input type="number" name="amount" step="any" value="${esc(hours ? minutes / 60 : minutes)}" aria-label="${esc(tr('间隔'))}">
       <select name="unit" aria-label="${esc(tr('间隔单位'))}"><option value="1">${esc(tr('分钟'))}</option>
@@ -247,17 +261,36 @@ function createEditor(space, schedule, close, saved, spaces) {
     } catch (e) { toast(e.message, 'error'); }
     finally { form.inert = false; }
   }
+  const syncTimeValues = () => {
+    const oh = $('[data-tp-h="once"]', form)?.value || '09';
+    const om = $('[data-tp-m="once"]', form)?.value || '00';
+    fields.at.value = `${onceDate}T${oh}:${om}`;
+    const wh = $('[data-tp-h="weekly"]', form)?.value || '09';
+    const wm = $('[data-tp-m="weekly"]', form)?.value || '00';
+    fields.time.value = `${wh}:${wm}`;
+  };
   form.oninput = validate;
   form.onchange = event => {
     if (event.target === fields.targetId) fields.memberId.innerHTML = memberOptions(fields.targetId.value);
+    if (event.target.matches?.('[data-tp-h], [data-tp-m]')) syncTimeValues();
     validate();
   };
-  form.onclick = (event) => {
+  form.onclick = async (event) => {
     const button = event.target.closest('button');
     if (!button) return;
-    if (button.hasAttribute('data-cancel')) { close(); return; }
+    if (button.hasAttribute('data-date-trigger')) {
+      openCalendar(button, onceDate, (picked) => {
+        onceDate = picked;
+        $('span', button).textContent = picked;
+        syncTimeValues();
+        validate();
+      });
+      return;
+    }
+    if (button.hasAttribute('data-cancel')) { closeCalendar(); close(); return; }
     if (button.hasAttribute('data-remove')) {
-      if (confirm(tr('删除这个定时任务？'))) write(true);
+      closeCalendar();
+      if (await confirmDialog(tr('删除这个定时任务？'), { title: tr('删除定时任务'), confirm: tr('删除'), danger: true })) write(true);
       return;
     }
     if (button.dataset.segment) selected[button.dataset.segment] = button.value;
@@ -453,5 +486,5 @@ register('spaceTabs', {
   id: 'schedules', label: tr('定时'), order: 40, render: renderSpace, dispose() { spaceView?.dispose(); },
 });
 register('settings', {
-  id: 'schedules', label: tr('定时任务'), icon: clockIcon, order: 30, render: renderSettings, dispose() { settingsView?.dispose(); },
+  id: 'schedules', label: tr('定时任务'), icon: ICON.schedule, order: 30, render: renderSettings, dispose() { settingsView?.dispose(); },
 });

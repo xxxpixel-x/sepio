@@ -15,26 +15,45 @@
 </head>
 <body>
   <div class="app" id="app">
+    <header class="titlebar" id="titlebar">
+      <div class="tb-brand">
+        <img class="brand-mark" src="/brand/sepio.svg" alt="">
+        <span>Sepio</span>
+        <span class="mock-tag" id="tbMockTag" hidden data-i18n="演示模式">演示模式</span>
+        <button class="icon-btn tb-side-btn" id="tbSideToggle" type="button"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
+      </div>
+      <div class="tb-drag"></div>
+    </header>
     <!-- 左：空间列表 -->
     <aside class="sidebar" id="sidebar">
       <div class="brand">
         <img class="brand-mark" src="/brand/sepio.svg" alt="">
         <span>Sepio</span>
         <span class="mock-tag" id="mockTag" hidden data-i18n="演示模式">演示模式</span>
-        <button class="icon-btn side-toggle" id="sideCollapseBtn" type="button"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
+        <button class="icon-btn side-toggle" id="sideCollapseBtn" type="button"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
       </div>
-      <button class="nav-row" id="newSpaceBtn" type="button"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="新建空间">新建空间</span></button>
+      <button class="nav-row new-space-row" id="newSpaceBtn" type="button"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg><span data-i18n="新建空间">新建空间</span></button>
+      <div class="side-filter" id="sideFilter" hidden>
+        <div class="sf-search">
+          <span data-icon="search"></span>
+          <input id="spaceSearch" type="search" placeholder="搜索空间" data-i18n-placeholder="搜索空间" aria-label="搜索空间" data-i18n-aria-label="搜索空间">
+        </div>
+        <div class="sf-kinds" id="spaceKindFilter" role="group">
+          <button type="button" class="sf-pill on" data-sf="all" aria-pressed="true" data-i18n="全部">全部</button>
+          <button type="button" class="sf-pill" data-sf="chat" aria-pressed="false" data-i18n="聊天">聊天</button>
+          <button type="button" class="sf-pill" data-sf="task" aria-pressed="false" data-i18n="任务">任务</button>
+        </div>
+      </div>
       <nav class="space-list" id="spaceList"></nav>
       <div class="side-foot">
-        <a class="nav-row" id="libraryBtn" href="#/library" hidden><span data-icon="library"></span><span data-i18n="资源库">资源库</span></a>
-        <a class="nav-row" id="settingsBtn" href="#/settings"><span data-icon="gear"></span><span class="grow" data-i18n="设置">设置</span><span class="engine-dots" id="engineDots"></span></a>
+        <a class="nav-row" id="settingsBtn" href="#/settings"><span data-icon="gear"></span><span class="grow" data-i18n="设置">设置</span><span class="engine-dots" id="engineDots" role="button" tabindex="0"></span></a>
       </div>
     </aside>
     <div class="scrim" id="scrim"></div>
 
     <!-- 中：聊天 -->
     <main class="main">
-      <button class="icon-btn side-expand" id="sideExpandBtn" type="button"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
+      <button class="icon-btn side-expand" id="sideExpandBtn" type="button"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
       <div class="mobile-bar">
         <button class="icon-btn" id="menuBtn" aria-label="打开侧栏" data-i18n-aria-label="打开侧栏"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
         <span class="mobile-title" id="mobileTitle">Sepio</span>
@@ -56,6 +75,8 @@
               <span data-i18n="写下一个目标，协调者拆成子任务，分给几个 AI 去做">写下一个目标，协调者拆成子任务，分给几个 AI 去做</span>
             </button>
           </div>
+          <div class="welcome-teams" id="welcomeTeams" hidden></div>
+          <div class="welcome-status" id="welcomeStatus" hidden></div>
           <div class="engine-summary" id="engineSummary"></div>
         </div>
       </section>
@@ -74,11 +95,25 @@
         <footer class="composer" id="composer">
           <div class="select-bar" id="selectBar" hidden></div>
           <div class="ended-bar" id="endedBar" hidden></div>
-          <div class="chat-bar" id="chatBar" hidden></div>
-          <div class="composer-box">
-            <div class="attachment-cards" id="attachmentCards" hidden></div>
-            <textarea id="input" rows="1" placeholder="说点什么，@名字 点名" data-i18n-placeholder="说点什么，@名字 点名"></textarea>
-            <button class="send-btn" id="sendBtn" type="button" title="发送" data-i18n-title="发送" aria-label="发送" data-i18n-aria-label="发送"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+          <div class="composer-wrap">
+            <div class="chat-bar" id="chatBar" hidden></div>
+            <div class="composer-card">
+              <div class="mention-pop" id="mentionPop" role="listbox" hidden></div>
+              <div class="composer-box">
+                <div class="attachment-cards" id="attachmentCards" hidden></div>
+                <textarea id="input" rows="1" placeholder="说点什么，@名字 点名" data-i18n-placeholder="说点什么，@名字 点名"></textarea>
+                <div class="composer-tools">
+                  <div class="ct-left">
+                    <button class="icon-btn ct-btn" id="attachBtn" type="button" title="添加附件" data-i18n-title="添加附件" aria-label="添加附件" data-i18n-aria-label="添加附件"><span data-icon="attach"></span></button>
+                    <input type="file" id="attachInput" multiple hidden>
+                    <button class="icon-btn ct-btn" id="mentionBtn" type="button" title="点名成员" data-i18n-title="点名成员" aria-label="点名成员" data-i18n-aria-label="点名成员"><span data-icon="at"></span></button>
+                  </div>
+                  <div class="ct-right">
+                    <button class="send-btn" id="sendBtn" type="button" title="发送" data-i18n-title="发送" aria-label="发送" data-i18n-aria-label="发送"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </footer>
       </section>
@@ -88,6 +123,7 @@
 
     <!-- 右：多面板侧栏（文件、改动、计划……由各模块注册） -->
     <aside class="rightbar" id="rightbar" hidden>
+      <div class="rb-resizer" id="rbResizer" role="separator" aria-orientation="vertical" tabindex="0"></div>
       <header class="rb-head">
         <div class="rb-tabs" id="rbTabs" role="tablist"></div>
         <button class="rb-tab rb-more" id="rbMoreBtn" type="button" aria-haspopup="menu" aria-expanded="false" hidden></button>
