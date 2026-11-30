@@ -45,7 +45,8 @@ test('错误首行独立于 20 KiB 输出末尾，归一化数字和两种路径
   const cwd = tempDir(), cmd = 'node fixture.cjs';
   async function check(message, command = cmd) {
     fs.writeFileSync(path.join(cwd, 'fixture.cjs'), [
-      "console.log('starting');", 'console.error(' + JSON.stringify(message) + ');',
+      // 错误行也写到 stdout：两条管道的到达顺序不固定，混在一起时错误行可能落进末尾 20 KiB。
+      "console.log('starting');", 'console.log(' + JSON.stringify(message) + ');',
       "console.log('中'.repeat(20000));", "console.log('tail');", 'process.exitCode = 7;',
     ].join('\n'));
     return (await runChecks({ cwd, commands: [command] }))[0];
