@@ -484,7 +484,9 @@ for (const autonomy of ['auto', 'key', 'step']) {
     }
     await status(space, 'done');
     const d = space.run.data, task = space.run.task('T1');
-    assert.equal(task.verify[0].checks[0].out.trim(), task.git.path);
+    // 检查命令打印的是 process.cwd()，它总是解析过符号链接的真实路径；
+    // macOS 的临时目录 /var/folders 是 /private/var/folders 的链接，所以两边都取真实路径再比。
+    assert.equal(task.verify[0].checks[0].out.trim(), fs.realpathSync.native(task.git.path));
     assert.equal(calls.verify[0].cwd, task.git.path);
     assert.equal(calls.summary.length, 1);
     if (autonomy !== 'auto') {
