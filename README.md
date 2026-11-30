@@ -100,7 +100,7 @@ Long multi-AI discussions quickly exhaust context windows or lose track of earli
 
 ### 3. Role Cards, Teams, Skills & MCP Library
 
-Open **Library** in the left sidebar to manage reusable building blocks across spaces:
+Open **Settings → Library** to manage reusable building blocks across spaces:
 
 - **Role Cards & Preset Teams** — Ships with 7 built-in bilingual role cards and preset teams. Customize instructions, reset defaults anytime, start directly from a team on the welcome screen, or export/import cards as standalone Markdown files with preview.
 - **Skills & MCP Marketplace** — Scan local skills and MCP servers already installed on your machine, browse and install from the built-in **Marketplace**, symlink skills across engines, and keep MCP secrets in Sepio's isolated storage without polluting global CLI configs.
