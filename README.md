@@ -1,6 +1,6 @@
 <img src="public/brand/sepio.svg" width="64" height="64" alt="Sepio">
 
-# Sepio · v0.4.0
+# Sepio · v0.4.1
 
 **A local-first multi-AI collaborative desktop workspace.** Sepio brings **Claude Code**, **Codex**, **Gemini**, **DeepSeek**, embedded **Pi**, and custom **ACP** agents into the same room to discuss ideas, divide up work, and edit the same project folder together. Start from a round-table discussion, or import an ongoing conversation from another AI app and keep building—stepping in whenever it is time to approve a plan, settle review disputes, authorize commands, review diffs, or merge into Git.
 
@@ -99,7 +99,7 @@ See the [Conversation Import Guide](docs/usage.md#导入别处的对话) and [Su
 
 ## Installation
 
-> This README reflects the current source tree (`v0.4.0`). Refer to the [Release Notes](https://github.com/xxxpixel-x/sepio/releases/latest) for features packaged in each prebuilt binary, or run from source to try the latest changes.
+> This README reflects the current source tree (`v0.4.1`). Refer to the [Release Notes](https://github.com/xxxpixel-x/sepio/releases/latest) for features packaged in each prebuilt binary, or run from source to try the latest changes.
 
 ### Download Prebuilt Installers
 
