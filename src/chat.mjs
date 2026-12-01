@@ -209,7 +209,7 @@ export class Chat {
     }
     return buildTurnContext(space, member, {
       system, reason: this.solo ? 'solo' : reason, api, canReadMemoryDir: !!h.memoryDir && !!h.registry.supportsReadOnlyDirs?.(member.engine),
-      files: api ? h.ws.snapshot() : null,
+      files: api ? (h.ws.readOnlySnapshot?.() ?? h.ws.snapshot()) : null,
       since: resume ? state.seen : null, recent: fresh && this.solo ? recentStart(space.messages, RECENT_ROUNDS) : null,
       importBlocks: importBlocks(space.messages, { from: resume ? state.seen : 0, excludeId: resume ? state.importId : null, briefs: resume ? state.briefs || {} : null }),
       memory: h.memory, memoryDir: h.memoryDir, recap: h.recap?.text, recapUptoSeq: h.recap?.uptoSeq || 0, lastMemoryId: state.lastMemoryId,
@@ -246,6 +246,7 @@ export class Chat {
     this.emitState();
 
     const started = Date.now();
+    const writeTrace = {};
     const result = { passed: false, done: false, mentions: [], error: false };
     let sent = 0; // 这次实际发出的估算 token
     const call = (resume) => {
@@ -255,7 +256,7 @@ export class Chat {
         keepSession: longSession && !imported, imported: !!imported, readOnlyDirs: h.memoryDir ? [h.memoryDir] : [],
         signal: controller.signal, sink: msg, images,
         onNoImages: () => h.emit({ type: 'no_images', id: msg.id }),
-        ws: h.ws,
+        ws: h.ws, writeTrace,
         onDelta: (t) => h.emit({ type: 'delta', id: msg.id, text: t }),
         onActivity: (a) => h.emit({ type: 'activity', id: msg.id, activity: a }),
         onApproval: asks ? (req) => this.requestApproval(msg, req, controller.signal) : undefined,
@@ -312,7 +313,8 @@ export class Chat {
     } finally {
       this.expireApprovals(msg);
       // 就算出错或被打断，它已经改了的文件也要记下来
-      const changes = h.ws.commit?.(member.name, msg.id) || [];
+      const changes = h.ws.commit?.(member.name, msg.id, { access, writeTrace,
+        onExternal: changes => h.emit({ type: 'files_changed', changes }) }) || [];
       if (changes.length) {
         msg.changes = changes;
         h.emit({ type: 'files_changed', changes });

@@ -300,7 +300,10 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       data.workspace.path = folderPath(dir, { allowMissing: true, managedId });
       addSpace(new Space(data, deps));
       unopenedFolders.delete(data.id);
-    } catch (e) { console.warn(tr('跳过无法打开的空间：'), e.message); }
+    } catch (e) {
+      if (e.historyFile) store.corruptRecords.push({ id: data.id, file: e.historyFile, reason: e.message });
+      console.warn(tr('跳过无法打开的空间：'), e.message);
+    }
   }
   for (const data of legacy) {
     try {
@@ -525,7 +528,10 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     if (p === '/api/app' && method === 'GET') {
       browserLocales = String(req.headers['x-sepio-languages'] || req.headers['accept-language'] || '')
         .split(',').map((s) => s.split(';')[0].trim()).filter(Boolean);
+      const recoveryIssues = [...store.recoveryIssues, ...[...spaces.values()].flatMap(s => s.ws.recoveryIssues.map(issue => ({ id: s.id, ...issue })))];
       return sendJson(res, 200, { mock, desktop: !!hooks.desktop, platform: process.platform, dataDir, language: settings.get().language, locales: locales(), resolvedLanguage: language(),
+        recoveredSpaces: new Set(recoveryIssues.map(issue => issue.id)).size, corruptSpaces: new Set(store.corruptRecords.map(issue => issue.id)).size,
+        recoveryIssues, corruptRecords: store.corruptRecords,
         backedUpLegacy, legacyBackupDir: backedUpLegacy ? legacyBackupDir : null, quotaWarn: QUOTA_WARN });
     }
     if (p === '/api/engines' && method === 'GET') {
@@ -816,6 +822,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     close() {
       scheduler.stop();
       for (const s of spaces.values()) s.shutdown();
+      store.flushSync();
       if (server.listening) server.close();
     },
   };

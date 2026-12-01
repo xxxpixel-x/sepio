@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { handoffSystem } from '../context.mjs';
-import { AbortedError } from './proc.mjs';
+import { editActivity, AbortedError } from './proc.mjs';
 
 export const meta = {
   images: true,
@@ -90,7 +90,7 @@ export async function runTurn(opts) {
     throw Object.assign(new Error('context_length_exceeded: maximum context length exceeded'), { contextOverflow: true });
   }
   const r = await reply(opts);
-  return { ...r, ...(opts.keepSession || opts.sessionId ? { sessionId: opts.sessionId || 'mock-session-' + randomUUID() } : {}), usage: fakeUsage(opts, r.text) };
+  return { ...r, trackedWrites: true, ...(opts.keepSession || opts.sessionId ? { sessionId: opts.sessionId || 'mock-session-' + randomUUID() } : {}), usage: fakeUsage(opts, r.text) };
 }
 
 async function reply({ system, prompt, images = [], cwd, access, signal, onDelta, onActivity, onRaw, onApproval }) {
@@ -181,7 +181,7 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
       for (const f of files) {
         const p = path.join(cwd, f);
         fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').filter((l) => !/^(<<<<<<<|=======|>>>>>>>)/.test(l)).join('\n'));
-        onActivity?.({ kind: 'edit', label: tr('解决冲突 {0}', [f]) });
+        onActivity?.(editActivity(f, tr('解决冲突 {0}', [f])));
       }
       return stream(tr('我解决了 {0} 里的冲突，保留了双方的内容。\n结果：完成', [files.join('、')]), onDelta, signal);
     }
@@ -191,7 +191,7 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
       return stream(tr('我需要先知道周报是给谁看的。\n结果：需要确认：周报的读者是老板还是团队成员？'), onDelta, signal);
     }
     const feedback = prompt.includes(tr('# 用户的意见')) ? tr('（已按意见修改）') : '';
-    onActivity?.({ kind: 'edit', label: tr('修改 {0}', [file]) });
+    onActivity?.(editActivity(file, tr('修改 {0}', [file])));
     onRaw?.(`{"type":"mock.write","file":"${file}"}`);
     fs.writeFileSync(path.join(cwd, file), tr('# {0}\n\n- {1} 写的内容{2}\n', [file.replace('.md', ''), me, feedback]));
     await sleep(800, signal);
@@ -208,7 +208,7 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
     ? tr('收到。我是**{0}**，先说说我的看法：这个问题可以拆成两步——先明确目标，再挑最小的可行方案验证。', [me])
     : tr('同意 **{0}** 的思路。我补充一点：把结论记到共享文档里，方便之后回看。', [lastSpeaker]);
   if (access !== 'read' && myTurns === 0) {
-    onActivity?.({ kind: 'edit', label: tr('修改 共享文档.md') });
+    onActivity?.(editActivity(tr('共享文档.md'), tr('修改 共享文档.md')));
     const f = path.join(cwd, tr('共享文档.md'));
     const old = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : tr('# 共享文档\n');
     fs.writeFileSync(f, tr('{0}- {1}：先明确目标，再做最小验证。\n', [old.replace(/\n*$/, '\n'), me]));

@@ -192,9 +192,12 @@ export function createRegistry(settings, { mock: mockMode = false, extensions = 
       ...(meta.mcp && { mcp: mounted, readonlyMcp: resolved?.readonlyMcp ?? readonlyMcp.filter(id => Object.hasOwn(mounted, id)) }),
     };
   }
-  function runTurn(engineId, { source, skills, mcp, readonlyMcp, ...opts }) {
+  function runTurn(engineId, { source, skills, mcp, readonlyMcp, onWriteTracking, ...opts }) {
     const mod = moduleOf(engineId);
     if (!mod) throw new Error(tr('未知的 AI 类型：{0}', [engineId]));
+    // All registered adapters report edits or write through API file blocks.
+    // Announce this before launch so failures and aborts also carry the trace.
+    onWriteTracking?.();
     const options = optionsFor(engineId, source);
     if (opts.noTools) {
       opts.readOnlyDirs = [];

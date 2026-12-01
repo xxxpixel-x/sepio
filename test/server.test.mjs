@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { Store } from '../src/store.mjs';
 import http from 'node:http';
 import path from 'node:path';
 import { startServer } from '../src/app-server.mjs';
@@ -140,7 +141,9 @@ test('local HTTP service', { timeout: 30000 }, async (t) => {
     assert.ok(!replies[0].error);
     assert.ok(replies[0].changes.some((c) => c.path === '共享文档.md'));
     assert.ok((await read(`${spaceUrl}/export`)).includes('@Alice'));
-    const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, 'spaces', `${created.body.id}.json`), 'utf8'));
+    const persisted = new Store(path.join(dataDir, 'spaces')).loadAll().find(s => s.id === created.body.id);
+    assert.equal(persisted.schemaVersion, 2);
+    assert.ok(fs.existsSync(path.join(dataDir, 'spaces', persisted.id, 'messages.jsonl')));
     assert.ok(persisted.messages.some((m) => m.name === 'Alice'));
   });
 

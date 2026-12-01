@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startServer } from '../src/app-server.mjs';
+import { Store } from '../src/store.mjs';
 import { apiRequest, tempDir } from './helpers.mjs';
 
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0 };
@@ -41,6 +42,7 @@ test('GET /api/spaces/:id/usage 按成员给出最近一次、合计和今天的
     { id: 'u1', kind: 'user', text: '你好', ts: midnight + 30_000 },
   );
   fs.writeFileSync(file, JSON.stringify(data));
+  fs.unlinkSync(path.join(dataDir, 'spaces', space.id, 'messages.jsonl')); // inline-message fixture
   server = await startServer({ port: 0, dataDir, mock: true, hooks });
 
   const r = await api(`/api/spaces/${space.id}/usage`);
@@ -60,9 +62,10 @@ test('GET /api/spaces/:id/usage 按成员给出最近一次、合计和今天的
 
   // 只有昨天的用量：today 是全 0
   server.close();
-  const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const store = new Store(path.dirname(file));
+  const old = store.load(space.id);
   old.messages = old.messages.filter((m) => m.ts < midnight);
-  fs.writeFileSync(file, JSON.stringify(old));
+  store.save(old);
   server = await startServer({ port: 0, dataDir, mock: true, hooks });
   assert.deepEqual((await api(`/api/spaces/${space.id}/usage`)).body.members[alice.id].today, zero);
 

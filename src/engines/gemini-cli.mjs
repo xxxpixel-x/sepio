@@ -4,7 +4,7 @@ import { t as tr } from '../i18n.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findOnPath, isFile, capture, runJsonl, brief, relPath, resolveNodeShim, nodeRunner } from './proc.mjs';
+import { editActivity, findOnPath, isFile, capture, runJsonl, brief, relPath, resolveNodeShim, nodeRunner } from './proc.mjs';
 import { usageOf, uncached } from './usage-fields.mjs';
 
 export const meta = {
@@ -99,8 +99,8 @@ function activityOf(ev, cwd) {
   const file = relPath(i.file_path || i.absolute_path || i.path, cwd);
   switch (ev.tool_name) {
     case 'read_file': case 'read_many_files': return { kind: 'read', label: tr('读取 {0}', [file || brief((i.paths || []).join(', '), 40)]) };
-    case 'replace': case 'edit': return { kind: 'edit', label: tr('修改 {0}', [file]) };
-    case 'write_file': return { kind: 'edit', label: tr('写入 {0}', [file]) };
+    case 'replace': case 'edit': return editActivity(i.file_path || i.absolute_path || i.path, tr('修改 {0}', [file]));
+    case 'write_file': return editActivity(i.file_path || i.absolute_path || i.path, tr('写入 {0}', [file]));
     case 'list_directory': case 'glob': case 'search_file_content': case 'grep_search':
       return { kind: 'read', label: tr('查找 {0}', [brief(i.pattern || file, 40)]) };
     case 'google_web_search': return { kind: 'search', label: tr('搜索：{0}', [brief(i.query, 60)]) };
@@ -160,7 +160,7 @@ export async function runTurn({ system, prompt, model, cwd, access = 'edit', sig
   if (!result && r.code !== 0) throw new Error(friendly(errors.join('；') || r.stderr || tr('退出码 {0}', [r.code]), bin));
   if (!text.trim()) throw new Error(friendly(errors.join('；') || r.stderr, bin));
   const usage = usageFrom(result?.stats);
-  return usage ? { text, usage } : { text };
+  return { text, trackedWrites: true, ...(usage && { usage }) };
 }
 
 /**

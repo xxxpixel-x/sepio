@@ -208,6 +208,16 @@ test('snapshots fall back to name-based redaction when the Git executable is una
   } finally { process.env.PATH = originalPath; }
 });
 
+function persistedHistory(ws, secret) {
+  const raw = fs.readFileSync(ws.historyLogFile, 'utf8');
+  assert.doesNotMatch(fs.readFileSync(ws.historyFile, 'utf8'), secret);
+  assert.doesNotMatch(raw, secret);
+  for (const name of fs.existsSync(ws.blobsDir) ? fs.readdirSync(ws.blobsDir) : []) {
+    assert.doesNotMatch(fs.readFileSync(path.join(ws.blobsDir, name), 'utf8'), secret);
+  }
+  return raw.trimEnd().split('\n').map(line => JSON.parse(line));
+}
+
 test('secret creations, edits and deletions only persist metadata, including for empty files', t => {
   const root = tempDir(t);
   const ws = new Workspace(path.join(root, 'files'), path.join(root, 'history.json'));
@@ -251,13 +261,14 @@ test('secret creations, edits and deletions only persist metadata, including for
   assert.throws(() => ws.undo(deleted.id, { force: true }), { sensitive: true });
   assert.equal(fs.existsSync(file), false);
 
-  const history = JSON.parse(fs.readFileSync(ws.historyFile, 'utf8'));
+  const history = persistedHistory(ws, /FAKE_TEST_VALUE/);
+  assert.ok(!fs.existsSync(ws.blobsDir) || fs.readdirSync(ws.blobsDir).length === 0);
   assert.deepEqual(history.map(e => e.id), [created, edited, emptied, deleted].map(e => e.id));
   for (const entries of [history, ws.historyList().reverse(), [created, edited, emptied, deleted]]) {
     assert.deepEqual(entries.map(e => [e.created, e.deleted]), [[true, false], [false, false], [false, false], [false, true]]);
     for (const e of entries) {
       assert.equal(e.sensitive, true);
-      for (const field of ['before', 'after', 'added', 'removed', 'hash']) assert.ok(!(field in e), field);
+      for (const field of ['before', 'after', 'added', 'removed', 'hash', 'patch', 'beforeHash', 'afterHash', 'beforeBlob', 'afterBlob']) assert.ok(!(field in e), field);
     }
   }
   assert.ok(!JSON.stringify(history).includes('FAKE_TEST_VALUE'));
@@ -291,14 +302,16 @@ test('opening legacy history removes secret contents in place and preserves unre
   const ws = new Workspace(path.join(root, 'files'), historyFile);
   const saved = fs.readFileSync(historyFile, 'utf8');
   assert.doesNotMatch(saved, /FAKE_LEGACY/);
-  const clean = JSON.parse(saved);
+  assert.deepEqual(JSON.parse(saved), { schemaVersion: 2, format: 'jsonl', log: 'history.jsonl' });
+  const clean = persistedHistory(ws, /FAKE_LEGACY/);
   assert.deepEqual(clean, ws.history);
   assert.deepEqual(clean.slice(0, 3), [
-    { path: '.env', id: 'create', by: 'Agent', ts: 1, msgId: 'm', sensitive: true, created: true, deleted: false },
-    { path: '.env', id: 'edit', by: 'Agent', ts: 1, msgId: 'm', sensitive: true, created: false, deleted: false },
-    { path: 'Service-Account-old.json', id: 'remove', by: 'Agent', ts: 1, msgId: 'm', undoOf: 'prior', sensitive: true, created: false, deleted: true },
+    { v: 2, path: '.env', id: 'create', by: 'Agent', ts: 1, msgId: 'm', sensitive: true, created: true, deleted: false },
+    { v: 2, path: '.env', id: 'edit', by: 'Agent', ts: 1, msgId: 'm', sensitive: true, created: false, deleted: false },
+    { v: 2, path: 'Service-Account-old.json', id: 'remove', by: 'Agent', ts: 1, msgId: 'm', undoOf: 'prior', sensitive: true, created: false, deleted: true },
   ]);
-  assert.deepEqual(clean[3], ordinary);
+  const { current, ...detail } = ws.change(ordinary.id);
+  for (const [key, value] of Object.entries(ordinary)) assert.equal(detail[key], value);
   const stamp = new Date('2020-01-01T00:00:00Z');
   fs.utimesSync(historyFile, stamp, stamp);
   const reopened = new Workspace(ws.root, historyFile);

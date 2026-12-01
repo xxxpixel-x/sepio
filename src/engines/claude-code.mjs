@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { mountedSkills, skillPrompt } from './mounted-skills.mjs';
 import os from 'node:os';
 import path from 'node:path';
-import { findOnPath, isFile, capture, runJsonl, brief, relPath } from './proc.mjs';
+import { editActivity, findOnPath, isFile, capture, runJsonl, brief, relPath } from './proc.mjs';
 import { usageOf, quotaOf, contextOf } from './usage-fields.mjs';
 
 export const meta = {
@@ -172,8 +172,8 @@ function activityOf(block, cwd) {
   const i = block.input || {};
   switch (block.name) {
     case 'Read': return { kind: 'read', label: tr('读取 {0}', [relPath(i.file_path, cwd)]) };
-    case 'Edit': case 'MultiEdit': return { kind: 'edit', label: tr('修改 {0}', [relPath(i.file_path, cwd)]) };
-    case 'Write': return { kind: 'edit', label: tr('写入 {0}', [relPath(i.file_path, cwd)]) };
+    case 'Edit': case 'MultiEdit': return editActivity(i.file_path, tr('修改 {0}', [relPath(i.file_path, cwd)]));
+    case 'Write': return editActivity(i.file_path, tr('写入 {0}', [relPath(i.file_path, cwd)]));
     case 'Glob': case 'Grep': return { kind: 'read', label: tr('查找 {0}', [brief(i.pattern, 40)]) };
     case 'WebSearch': return { kind: 'search', label: tr('搜索：{0}', [brief(i.query, 60)]) };
     case 'WebFetch': return { kind: 'search', label: tr('打开网页 {0}', [brief(i.url, 60)]) };
@@ -343,7 +343,7 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
     const usage = usageFrom(result, rateLimit);
     // 别家型号 Claude Code 不认识，报的上下文窗口是它猜的，不显示
     if (source && usage) delete usage.contextWindow;
-    return { text, sessionId: persist ? result?.session_id || null : undefined, ...(usage ? { usage } : {}) };
+    return { text, trackedWrites: true, sessionId: persist ? result?.session_id || null : undefined, ...(usage ? { usage } : {}) };
   } finally {
     fs.rmSync(sysFile, { force: true });
     fs.rmSync(mcpConfigFile, { force: true });

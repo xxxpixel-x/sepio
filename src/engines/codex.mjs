@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { dirs, hasSkill, parseCodexServers } from '../extension-scan.mjs';
 import { mountedSkills, skillPrompt } from './mounted-skills.mjs';
-import { findOnPath, isFile, isWin, capture, runJsonl, resolveNodeShim, nodeRunner, brief } from './proc.mjs';
+import { editActivity, findOnPath, isFile, isWin, capture, runJsonl, resolveNodeShim, nodeRunner, brief } from './proc.mjs';
 import { usageOf, quotaOf, uncached } from './usage-fields.mjs';
 
 export const meta = {
@@ -207,7 +207,7 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
         else if (item.type === 'file_change') {
           // changes 可能是数组 [{ path }]，也可能是 { 路径: {...} }
           const list = Array.isArray(item.changes) ? item.changes.map((c) => c.path) : Object.keys(item.changes || {});
-          for (const p of list) onActivity?.({ kind: 'edit', label: tr('修改 {0}', [path.basename(p || '')]) });
+          for (const p of list) onActivity?.(editActivity(p, tr('修改 {0}', [path.basename(p || '')])));
         } else if (item.type === 'web_search' && item.query) onActivity?.({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
         else if (item.type === 'mcp_tool_call') onActivity?.({ kind: 'tool', label: `${item.server || ''} ${item.tool || ''}`.trim() || tr('工具') });
         else if (item.type === 'error' && !/Ignored unsupported/i.test(item.message || '')) warnings.push(item.message);
@@ -229,7 +229,7 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
     const why = warnings[0] || r.stderr || tr('退出码 {0}', [r.code]);
     throw new Error(tr('Codex 没有返回内容：{0}', [brief(why, 300)]));
   }
-  return { text, ...(persist ? { sessionId: threadId || sessionId } : {}), ...(usage ? { usage } : {}) };
+  return { text, trackedWrites: true, ...(persist ? { sessionId: threadId || sessionId } : {}), ...(usage ? { usage } : {}) };
 }
 
 // ---------- 运行命令前先问你：app-server ----------
@@ -332,7 +332,7 @@ async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, 
         if (item.type === 'commandExecution') onActivity?.({ kind: 'command', label: tr('运行 {0}', [shortCommand(item.command)]) });
       } else if (m.method === 'item/completed') {
         if (item.type === 'agentMessage') emit(item.text);
-        else if (item.type === 'fileChange') for (const c of item.changes || []) onActivity?.({ kind: 'edit', label: tr('修改 {0}', [path.basename(c.path || '')]) });
+        else if (item.type === 'fileChange') for (const c of item.changes || []) onActivity?.(editActivity(c.path, tr('修改 {0}', [path.basename(c.path || '')])));
         else if (item.type === 'webSearch' && item.query) onActivity?.({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
         else if (item.type === 'mcpToolCall') onActivity?.({ kind: 'tool', label: `${item.server || ''} ${item.tool || ''}`.trim() || tr('工具') });
       } else if (m.method === 'thread/tokenUsage/updated') {
@@ -356,5 +356,5 @@ async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, 
     throw new Error(tr('Codex 没有返回内容：{0}', [brief(why, 300)]));
   }
   const usage = appServerUsage(tokens, limits, base);
-  return { text, ...(persist ? { sessionId: threadId } : {}), ...(usage ? { usage } : {}) };
+  return { text, trackedWrites: true, ...(persist ? { sessionId: threadId } : {}), ...(usage ? { usage } : {}) };
 }

@@ -208,8 +208,8 @@ function renderChange(body, c) {
 
 async function undoChange(c) {
   try {
-    await api(`/api/spaces/${state.space.id}/history/${c.id}/undo`, { method: 'POST', body: {} });
-    toast(tr('已撤销对 {0} 的改动', [c.path]));
+    const res = await api(`/api/spaces/${state.space.id}/history/${c.id}/undo`, { method: 'POST', body: {} });
+    toast(res.changes?.[0]?.merged ? tr('已撤销对 {0} 的改动（已保留之后的修改）', [c.path]) : tr('已撤销对 {0} 的改动', [c.path]));
   } catch (e) {
     if (!e.conflict) { toast(e.message, 'error'); return; }
     if (!await confirmDialog(tr('{0}\n\n仍然要把 {1} 恢复成这次改动之前的样子吗？之后的修改会丢失（但会留在改动记录里，可以再撤销回来）。', [e.message, c.path]), { title: tr('恢复文件'), confirm: tr('仍然恢复'), danger: true })) return;

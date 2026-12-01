@@ -255,3 +255,9 @@ export function relPath(p, cwd) {
   } catch { /* fallthrough */ }
   return path.basename(s);
 }
+
+// Paths are available to the turn recorder, but do not travel in serialized
+// activity labels (which can be displayed, streamed or saved in messages).
+export function editActivity(file, label) {
+  return Object.defineProperty({ kind: 'edit', label }, 'path', { value: file });
+}

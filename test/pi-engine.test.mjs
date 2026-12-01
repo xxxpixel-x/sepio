@@ -8,6 +8,7 @@ import { fauxAssistantMessage as reply, fauxProvider, fauxText, fauxToolCall } f
 import { detect, findShell, insideDir, meta, runTurn, toolsFor, usageFrom } from '../src/engines/pi.mjs';
 import { Space } from '../src/space.mjs';
 import { Store } from '../src/store.mjs';
+import { Workspace } from '../src/workspace.mjs';
 import { createRegistry } from '../src/engines/index.mjs';
 import { createSettings } from '../src/settings.mjs';
 import { createExtensionsManager } from '../src/extensions.mjs';
@@ -191,8 +192,8 @@ test('空间把 pi 的文件改动记在发言成员名下', async (t) => {
   assert.equal(msg.error, undefined);
   const [change] = msg.changes;
   assert.equal(change.path, 'note.txt');
-  const history = JSON.parse(fs.readFileSync(space.ws.historyFile, 'utf8'));
-  assert.ok(history.some((c) => c.id === change.id && c.msgId === msg.id && c.by === '小林' && c.after === 'sepio'));
+  const stored = new Workspace(space.ws.root, space.ws.historyFile).change(change.id);
+  assert.deepEqual([stored.id, stored.msgId, stored.by, stored.after, stored.attribution], [change.id, msg.id, '小林', 'sepio', 'engine']);
 });
 
 test('子进程隔离个人和项目资源', async (t) => {

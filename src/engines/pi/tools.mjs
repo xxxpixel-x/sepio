@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { t as tr } from '../../i18n.mjs';
 import { containsPath, insideDir, physicalPath } from '../../paths.mjs';
-import { AbortedError, brief, isFile, relPath } from '../proc.mjs';
+import { editActivity, AbortedError, brief, isFile, relPath } from '../proc.mjs';
 
 export { insideDir };
 
@@ -59,8 +59,8 @@ export function activityOf({ toolName, args }, cwd) {
   switch (toolName) {
     case 'read': return { kind: 'read', label: tr('读取 {0}', [file]) };
     case 'grep': case 'find': case 'ls': return { kind: 'read', label: tr('查找 {0}', [brief(args?.pattern || file || '.', 40)]) };
-    case 'write': return { kind: 'edit', label: tr('写入 {0}', [file]) };
-    case 'edit': return { kind: 'edit', label: tr('修改 {0}', [file]) };
+    case 'write': return editActivity(args?.path, tr('写入 {0}', [file]));
+    case 'edit': return editActivity(args?.path, tr('修改 {0}', [file]));
     case 'bash': case 'powershell': return { kind: 'command', label: tr('运行 {0}', [brief(args?.command, 70)]) };
     default: return { kind: 'tool', label: toolName };
   }

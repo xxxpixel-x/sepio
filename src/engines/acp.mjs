@@ -3,7 +3,7 @@ import path from 'node:path';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import { t as tr } from '../i18n.mjs';
-import { AbortedError, brief, findOnPath, isFile, isWin, nodeRunner, relPath, resolveNodeShim, runJsonl } from './proc.mjs';
+import { editActivity, AbortedError, brief, findOnPath, isFile, isWin, nodeRunner, relPath, resolveNodeShim, runJsonl } from './proc.mjs';
 import { usageOf } from './usage-fields.mjs';
 
 export const meta = {
@@ -262,7 +262,7 @@ function activity(call, cwd) {
   const input = call.rawInput || {};
   const file = relPath(input.path || input.file_path || call.locations?.[0]?.path, cwd) || title;
   if (kind === 'command') return { kind, label: tr('运行 {0}', [brief(classifyPermission({ toolCall: call }, cwd).command, 70)]) };
-  if (kind === 'edit') return { kind, label: tr('修改 {0}', [file]) };
+  if (kind === 'edit') return editActivity(input.path || input.file_path || call.locations?.[0]?.path, tr('修改 {0}', [file]));
   if (kind === 'read') return { kind, label: tr('读取 {0}', [file]) };
   if (kind === 'search') return { kind, label: tr('搜索：{0}', [brief(input.query || title, 60)]) };
   return { kind: 'tool', label: brief(title, 60) };
@@ -285,7 +285,7 @@ function contentText(content) {
   return content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
 }
 
-export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(), access = 'edit', sessionId, signal, onDelta, onActivity, onRaw, onApproval, onUnverified, idleMs }) {
+export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(), access = 'edit', sessionId, signal, onDelta, onActivity, onWritePath, onRaw, onApproval, onUnverified, idleMs }) {
   if (!acp?.command) throw new Error(tr('请填写启动命令'));
   const resolved = resolveCommand(acp.command, acp.args);
   if (!resolved) throw new Error(tr('找不到启动命令：{0}', [acp.command]));
@@ -310,6 +310,7 @@ export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(),
     const a = activity(call, cwd);
     if (access !== 'full' && ['edit', 'command'].includes(a.kind)) mutations.add(id);
     if (!previous) onActivity?.(a);
+    else if (a.kind === 'edit' && a.path) onWritePath?.(a.path);
   }
   async function onPermission(params, ctl) {
     const options = Array.isArray(params.options) ? params.options : [];
@@ -370,5 +371,5 @@ export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(),
   const u = value?.usage;
   const usage = u && usageOf({ ...u, input: u.input ?? u.inputTokens, output: u.output ?? u.outputTokens });
   // 只有能续接的 ACP 才交出会话 ID；不能续接的，调用方每轮照旧发完整上下文
-  return { text, ...(canLoad ? { sessionId: activeSessionId } : {}), ...(usage ? { usage } : {}), ...(unverifiedPermissions ? { unverifiedPermissions } : {}) };
+  return { text, trackedWrites: true, ...(canLoad ? { sessionId: activeSessionId } : {}), ...(usage ? { usage } : {}), ...(unverifiedPermissions ? { unverifiedPermissions } : {}) };
 }

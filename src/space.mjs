@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Workspace } from './workspace.mjs';
-import { assertSpaceId, spaceDirectory } from './store.mjs';
+import { assertSpaceId, KINDS, spaceDirectory, storedKind } from './store.mjs';
 import { containsPath, directChild, physicalPath } from './paths.mjs';
 import { attachmentText, visible } from './prompts.mjs';
 import { assertTaskSpaceAccess, isAccessLevel, resolveTurnAccess } from './access.mjs';
@@ -33,8 +33,7 @@ import { sessionFill, effectiveHandoffPct, reachedHandoff, validHandoffPct } fro
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const clampInt = (v, lo, hi, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
-export const KINDS = ['chat', 'task'];
-export const storedKind = d => KINDS.includes(d.kind) ? d.kind : (!d.kind && Array.isArray(d.runs) && d.runs.length ? 'task' : null);
+export { KINDS, storedKind };
 /** 比较两个文件夹是不是同一个（Windows / macOS 不分大小写）。 */
 export const folderKey = (p) => {
   const r = path.resolve(p);
@@ -184,6 +183,7 @@ export class Space extends EventEmitter {
       track: (operation) => space.rounds.track(operation),
       emit: (ev) => space.emitEvent(ev.type === 'run' ? { ...ev, taskSettings: space.rounds.settings } : ev),
       save: () => space.save(),
+      saveAsync: () => space.saveAsync(),
     };
   }
 
@@ -1006,6 +1006,7 @@ export class Space extends EventEmitter {
   shutdown() {
     if (this.closing) return;
     this.save();
+    this.store.flushSync(this.id);
     this.closing = true;
     this.chat.shutdown();
     this.threads.shutdown();
@@ -1024,6 +1025,7 @@ export class Space extends EventEmitter {
     const d = this.data;
     if (!Number.isInteger(d.nextSeq)) d.nextSeq = d.messages.reduce((n, m) => (Number.isInteger(m.seq) ? Math.max(n, m.seq + 1) : n), 1);
     for (const m of msg ? [msg] : d.messages) {
+      m.id ??= randomUUID();
       if (!Number.isInteger(m.seq)) m.seq = d.nextSeq++;
       if (this.isTask && !m.roundId && d.runs.length) m.roundId = d.runs.at(-1).id;
     }
@@ -1064,12 +1066,18 @@ export class Space extends EventEmitter {
     this.memoryService.onEvent(ev);
   }
 
-  save() {
-    if (this.deleted || this.closing) return;
+  save({ async = false } = {}) {
+    if (this.deleted || this.deleting || this.closing) return;
     this.numberMessages();
     this.data.updatedAt = Date.now();
-    try { this.store.save(this.data); } catch (e) { console.error(tr('保存失败：'), e.message); }
+    const failed = e => console.error(tr('保存失败：'), e.message);
+    try {
+      if (async) return this.store.saveAsync(this.data).catch(failed);
+      this.store.save(this.data);
+    } catch (e) { failed(e); }
   }
+
+  saveAsync() { return this.save({ async: true }); }
 
   track(operation) {
     const promise = Promise.resolve(operation);
@@ -1097,8 +1105,10 @@ export class Space extends EventEmitter {
       this.run?.stopForRemoval();
       // 等发言、任务和导入的收尾写入结束，再删文件，避免后台把空间重新保存出来。
       while (this.pendingOperations.size) await Promise.allSettled([...this.pendingOperations]);
-      await removeSpaceFiles(this.data, this.dir, { inUse: p => this.hooks.folderInUse?.(p, this.id) });
-      this.store.remove(this.id);
+      await this.store.flush(this.id);
+      const inUse = p => this.hooks.folderInUse?.(p, this.id);
+      await removeSpaceFiles(this.data, this.dir, { inUse });
+      this.store.remove(this.id, { inUse });
       this.deleted = true;
       this.run?.removeAllListeners();
       this.removeAllListeners();
@@ -1175,7 +1185,10 @@ export async function removeSpaceFiles(data, dir, { keepFiles = false, inUse = (
     await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     return;
   }
-  for (const name of ['history.json', 'history.json.tmp', 'attachments', 'memory', 'runs']) {
+  const internal = new Set(['messages.jsonl', 'messages.jsonl.bak', 'history.json', 'history.json.bak', 'history.jsonl',
+    'history.jsonl.bak', 'history-blobs', 'attachments', 'memory', 'runs']);
+  for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    if (!internal.has(name) && !name.endsWith('.tmp') && !name.includes('.corrupt.')) continue;
     const child = path.join(dir, name);
     if (!inUse(child)) await fs.promises.rm(child, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

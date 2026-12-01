@@ -842,6 +842,7 @@ Read the latest content before editing because others may have just changed it. 
   '这个空间正在删除': 'This space is being deleted',
   '**任务完成：{0}**（{1}/{2} 个子任务通过）\n\n{3}': '**Tasks completed — {0}** ({1}/{2} approved)\n\n{3}',
   '保存失败：': 'Save failed — ',
+  '已撤销对 {0} 的改动（已保留之后的修改）': 'Undid changes to {0} and kept later edits',
   '- 成员：{0}': '- Members — {0}',
   '- 共享文件夹：{0}': '- Shared folder — {0}',
   '> 修改了：{0}': '> Files changed — {0}',

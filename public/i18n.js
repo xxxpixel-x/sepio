@@ -423,6 +423,7 @@ export const en = {
   ' · 这个文件之后又被改过': ' · Changed again since then',
   '打开文件': 'Open file',
   '已撤销对 {0} 的改动': 'Undid changes to {0}',
+  '已撤销对 {0} 的改动（已保留之后的修改）': 'Undid changes to {0} and kept later edits',
   '{0}\n\n仍然要把 {1} 恢复成这次改动之前的样子吗？之后的修改会丢失（但会留在改动记录里，可以再撤销回来）。': '{0}\n\nRestore {1} to before this change? Later edits will be replaced. They will remain in the change history for recovery.',
   '有没保存的修改，确定离开吗？': 'Leave with unsaved changes?',
   'notes/计划.md': 'notes/plan.md',

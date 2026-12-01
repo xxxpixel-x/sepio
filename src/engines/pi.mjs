@@ -150,7 +150,7 @@ export async function runTurn({
       }
     }
     if (!text.trim()) throw new Error(tr('{0} 没有返回内容', [name]));
-    return { text, sessionId: session.sessionId, usage: usageFrom(messages), model: session.model.id };
+    return { text, trackedWrites: true, sessionId: session.sessionId, usage: usageFrom(messages), model: session.model.id };
   }
 
   signal?.addEventListener('abort', stop, { once: true });

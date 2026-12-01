@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isFile, isWin, capture, runJsonl, brief, relPath } from './proc.mjs';
+import { editActivity, isFile, isWin, capture, runJsonl, brief, relPath } from './proc.mjs';
 import { usageOf, contextOf } from './usage-fields.mjs';
 
 export const meta = {
@@ -112,8 +112,8 @@ function activityOf(ev, cwd) {
   const file = relPath(i.file_path || i.path || i.filePath, cwd);
   switch (String(ev.tool || '').toLowerCase()) {
     case 'read': return { kind: 'read', label: tr('读取 {0}', [file]) };
-    case 'edit': case 'multi_edit': case 'multiedit': return { kind: 'edit', label: tr('修改 {0}', [file]) };
-    case 'write': return { kind: 'edit', label: tr('写入 {0}', [file]) };
+    case 'edit': case 'multi_edit': case 'multiedit': return editActivity(i.file_path || i.path || i.filePath, tr('修改 {0}', [file]));
+    case 'write': return editActivity(i.file_path || i.path || i.filePath, tr('写入 {0}', [file]));
     case 'glob': case 'grep': case 'ls': case 'list': return { kind: 'read', label: tr('查找 {0}', [brief(i.pattern || i.path || '', 40)]) };
     case 'bash': case 'shell': case 'exec': case 'powershell': return { kind: 'command', label: tr('运行 {0}', [brief(i.command || i.cmd || '', 70)]) };
     case 'web_search': case 'websearch': case 'search': return { kind: 'search', label: tr('搜索：{0}', [brief(i.query || '', 60)]) };
@@ -264,7 +264,7 @@ export async function runTurn({ system, prompt, model, effort, cwd, access = 'ed
     if (!text && final.text) emit(final.text);
     if (!text.trim()) throw new Error(tr('DeepSeek Harness 没有返回内容'));
     const usage = usageFrom(stepUsage);
-    return { text, sessionId: newSession, ...(usage ? { usage } : {}) };
+    return { text, trackedWrites: true, sessionId: newSession, ...(usage ? { usage } : {}) };
   }
 
   try {

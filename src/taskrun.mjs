@@ -290,7 +290,8 @@ export class TaskRun extends EventEmitter {
     this.data.updatedAt = Date.now();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      this.host.save();
+      if (this.host.saveAsync) this.host.saveAsync();
+      else this.host.save();
       this.host.emit({ type: 'run', run: this.publicView() });
     }, 200);
   }
@@ -316,11 +317,11 @@ export class TaskRun extends EventEmitter {
     const task = d.tasks.find((t) => t.assigneeId === member.id && !SETTLED.has(t.status));
     const api = h.registry.isApi(member.engine), cwd = task?.git?.path || h.workspacePath;
     if (task) return this.buildContext(member, { system: workerSystem(h, d, task, member, { api, cwd }), task,
-      files: api ? h.ws.snapshot() : null, prompt: (fileText) => workerPrompt(h, d, task, { key: 'preview0', fileText }), tokenBudget });
+      files: api ? h.ws.readOnlySnapshot() : null, prompt: (fileText) => workerPrompt(h, d, task, { key: 'preview0', fileText }), tokenBudget });
     return this.buildContext(member, { system: plannerSystem(h, d, member), prompt: plannerPrompt(d, { clarify: d.clarify }), tokenBudget });
   }
 
-  async call(member, { system, prompt, cwd, role = 'coordinator', stage, key, sink, wsForApi, onDelta, images, onNoImages, task, files, controller = new AbortController() }) {
+  async call(member, { system, prompt, cwd, role = 'coordinator', stage, key, sink, wsForApi, writeTrace, onDelta, images, onNoImages, task, files, controller = new AbortController() }) {
     if (this.host.deleting) throw new AbortedError();
     const pinned = this.pinned(stage);
     this.controllers.set(key, controller);
@@ -350,7 +351,7 @@ export class TaskRun extends EventEmitter {
         access,
         signal: controller.signal,
         sink,
-        ws: wsForApi, images, onNoImages,
+        ws: wsForApi, writeTrace, images, onNoImages,
         maxActivities: 80,
         maxLog: MAX_LOG,
         onDelta: (t) => { onDelta?.(t); this.changed(); },
@@ -796,6 +797,8 @@ export class TaskRun extends EventEmitter {
     }
 
     let cwd, stopReason;
+    const writeTrace = {};
+    const workerAccess = this.host.access;
     let ws = null;
     try {
       const api = this.host.registry.isApi(member.engine);
@@ -828,6 +831,7 @@ export class TaskRun extends EventEmitter {
         key: task.id,
         sink: attempt,
         wsForApi: ws,
+        writeTrace,
       });
       const rep = parseReport(text);
       attempt.text = text.trim();
@@ -854,7 +858,8 @@ export class TaskRun extends EventEmitter {
         task.git.reviewBase = await G.mergeBase(task.git.path, d.git.intBranch, task.git.head);
         task.changes = await G.changedFiles(task.git.path, task.git.reviewBase, task.git.head);
       } else if (d.mode === 'direct') {
-        const ch = this.host.ws.commit(member.name, attempt.id);
+        const ch = this.host.ws.commit(member.name, attempt.id, { access: workerAccess, writeTrace,
+          onExternal: changes => this.host.emit({ type: 'files_changed', changes }) });
         attempt.changeIds = ch.map((c) => c.id);
         if (ch.length) {
           this.host.emit({ type: 'files_changed', changes: ch });
@@ -932,7 +937,7 @@ export class TaskRun extends EventEmitter {
     if (after === undefined) return { path: file };
     const before = d.mode === 'git'
       ? await G.showFile(d.git.repo, d.git.baseCommit, path.join(d.git.sub, file).split(path.sep).join('/'))
-      : confirmedText(this.host.ws.history, file, d.checkDefinitions[file]);
+      : confirmedText(this.host.ws.history, file, d.checkDefinitions[file], e => this.host.ws.readChangeContent(e));
     return before === undefined ? { path: file } : { path: file, before, after };
   }
 
