@@ -68,6 +68,7 @@ export function openSpace(id) {
   if (state.space?.id !== id) {
     resetRecap();
     state.space = null;
+    renderStorageError();
     $('#messages').innerHTML = '';
     $('#spaceTitle').textContent = tr('加载中…');
     resetViews();
@@ -76,8 +77,12 @@ export function openSpace(id) {
   }
   const es = new EventSource(`/api/spaces/${id}/events`);
   state.es = es;
-  es.onmessage = (e) => { try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+  es.onmessage = (e) => {
+    if (state.es !== es) return;
+    try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); }
+  };
   es.onerror = () => {
+    if (state.es !== es) return;
     if (es.readyState === EventSource.CLOSED) { toast(tr('这个空间不存在或已被删除'), 'error'); location.hash = '#/'; }
   };
 }
@@ -109,6 +114,11 @@ function handleEvent(ev) {
       scheduleUpdate(m.id);
       break;
     }
+    case 'storage_error':
+      if (!sp) return;
+      sp.saveError = ev.error;
+      renderStorageError();
+      break;
     case 'no_images': {
       const m = findMsg(ev.id);
       if (m) { m.noImages = true; scheduleUpdate(m.id); }
@@ -204,8 +214,31 @@ function handleEvent(ev) {
 const hiddenMessage = (m) => m.kind === 'ai' && !m.streaming && !m.text && !m.error && !m.passed &&
   !m.changes?.length && !m.actions?.length && !m.interrupted && !m.decision;
 
+function renderStorageError() {
+  const error = state.space?.saveError;
+  $('#storageWarning').hidden = !error;
+  $('#storageReason').textContent = error?.message || '';
+  $('#storageReason').title = error?.message || '';
+}
+
+$('#retrySave').addEventListener('click', async () => {
+  const sp = state.space, error = sp?.saveError;
+  if (!error) return;
+  const button = $('#retrySave');
+  button.disabled = true;
+  try {
+    const result = await api(`/api/spaces/${sp.id}/control`, { method: 'POST', body: { action: 'retry-save' } });
+    if (state.space === sp && sp.saveError === error) {
+      sp.saveError = result.saveError;
+      renderStorageError();
+    }
+  } catch (err) { toast(err.message, 'error'); }
+  finally { button.disabled = false; }
+});
+
 function renderSpace() {
   const sp = state.space;
+  renderStorageError();
   hideMemberPop();
   document.title = `${sp.title} · Sepio`;
   $('#mobileTitle').textContent = sp.title;

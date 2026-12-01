@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { t as tr } from '../i18n.mjs';
+import { appendLines as appendBytes, atomicWrite } from '../persistence.mjs';
 import { estimateTokens, tokenize, unroundedTokens } from './tokens.mjs';
 import { TYPES, isUserMandatory, isWorkerMandatory, normPath } from './rules.mjs';
 
@@ -73,12 +74,18 @@ function deepFreeze(value) {
 function recordSnapshot(stat, lines, previous) {
   const candidates = [];
   let maxId = previous?.maxId ?? 0;
+  let maxMessageSeq = previous?.maxMessageSeq ?? 0;
   for (const line of lines) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line);
       if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error(tr('记录格式不对'));
       if (validId(row.id)) maxId = Math.max(maxId, row.id);
+      // 即使引用的条目因回退而缺失，已写入的消息号也不能再分配。
+      if (Array.isArray(row.source?.messages)) {
+        for (const seq of row.source.messages) if (validId(seq)) maxMessageSeq = Math.max(maxMessageSeq, seq);
+      }
+      if (isRetractRecord(row)) maxMessageSeq = Math.max(maxMessageSeq, row.seqAt || 0);
       if (!validEntry(row) && !isRetractRecord(row)) throw new Error(tr('记录格式不对'));
       candidates.push(row);
     } catch (e) { console.warn(tr('跳过无法读取的记录 {0}：{1}', ['entries.jsonl', e.message])); }
@@ -102,7 +109,7 @@ function recordSnapshot(stat, lines, previous) {
       records.push(row);
     }
   }
-  return deepFreeze({ stat, records, maxId, business: withStatus(records) });
+  return deepFreeze({ stat, records, maxId, maxMessageSeq, business: withStatus(records) });
 }
 
 function readLogLines(file) {
@@ -122,14 +129,7 @@ function readLogLines(file) {
 function appendLines(file, rows) {
   if (!rows.length) return [];
   const lines = rows.map((r) => JSON.stringify(r));
-  const fd = fs.openSync(file, 'a+');
-  try {
-    const size = fs.fstatSync(fd).size;
-    const last = Buffer.alloc(1);
-    if (size) fs.readSync(fd, last, 0, 1, size - 1);
-    const prefix = size && last[0] !== 10 ? '\n' : '';
-    fs.writeFileSync(fd, prefix + lines.join('\n') + '\n');
-  } finally { fs.closeSync(fd); }
+  appendBytes(file, lines.join('\n') + '\n');
   return lines;
 }
 
@@ -374,7 +374,7 @@ function details(entries, ids, archived) {
   }).join('\n\n');
 }
 
-export function openMemory(dir) {
+export function openMemory(dir, { deferRestore = false } = {}) {
   const file = (name) => path.join(dir, name);
   const ensure = () => fs.mkdirSync(file('messages'), { recursive: true }); // 写的时候才建目录，只读不留下空目录
   const msgFile = (seq) => file(`messages/${seq}.md`);
@@ -407,8 +407,7 @@ export function openMemory(dir) {
   }
   function write(name, data) {
     ensure();
-    fs.writeFileSync(file(name + '.tmp'), data);
-    fs.renameSync(file(name + '.tmp'), file(name));
+    atomicWrite(file(name), data);
   }
   function writeState(value) {
     write('state.json', JSON.stringify(value));
@@ -494,8 +493,29 @@ export function openMemory(dir) {
     rewrite(snapshot);
     return snapshot;
   }
+  function restoreMarkdown() {
+    const log = fileStat(entriesFile);
+    if (!log) return;
+    const md = fileStat(file('memory.md'));
+    if (!md || md.mtimeNs < log.mtimeNs || md.mtimeNs < (fileStat(stateFile)?.mtimeNs ?? 0n)) {
+      lastMarkdown = undefined;
+      rewrite(readAll());
+    }
+  }
+  if (!deferRestore) restoreMarkdown();
   return {
-    dir, entries, active, render, renderWithIds, state,
+    dir, entries, active, render, renderWithIds, state, restoreMarkdown,
+    messageHighWater() {
+      let max = Math.max(state().lastSeq, readAll().maxMessageSeq);
+      let names;
+      try { names = fs.readdirSync(file('messages')); }
+      catch (err) { if (err.code === 'ENOENT') return max; throw err; }
+      for (const name of names) {
+        const seq = /^(\d+)\.md$/.exec(name);
+        if (seq && validId(Number(seq[1]))) max = Math.max(max, Number(seq[1]));
+      }
+      return max;
+    },
     get latestId() { return readAll().maxId; },
     get: (id) => entries().find((e) => e.id === id),
     lines(ids) {
@@ -573,17 +593,15 @@ export function openMemory(dir) {
       if (messages.length) ensure();
       for (const m of messages) {
         if (!validId(m.seq)) continue;
+        const target = msgFile(m.seq);
+        if (!overwrite && fs.statSync(target, { throwIfNoEntry: false })?.isFile()) continue;
         const tsValid = Number.isFinite(m.ts) && Number.isFinite(new Date(m.ts).getTime());
         const head = tr('# 消息 {0} · {1} · {2}', [m.seq, m.name || m.kind || '', tsValid ? new Date(m.ts).toISOString() : '']);
         const files = [...new Set((m.changes || []).map((c) => normPath(typeof c === 'string' ? c : c?.path)).filter(Boolean))];
         const tail = files.length ? `\n\n${tr('改动文件：{0}', [join(files)])}` : '';
         const content = `${head}\n\n${m.text || ''}${tail}\n`;
-        if (overwrite) {
-          fs.writeFileSync(msgFile(m.seq), content);
-        } else {
-          try { fs.writeFileSync(msgFile(m.seq), content, { flag: 'wx' }); }
-          catch (e) { if (e.code !== 'EEXIST') throw e; }
-        }
+        if (overwrite && read(target) === content) continue;
+        atomicWrite(target, content);
       }
     },
     readMessage: (seq) => validId(seq) ? read(msgFile(seq)) : null,

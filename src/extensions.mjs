@@ -157,9 +157,13 @@ export function createExtensionsManager({
   function values(server, field, masked) {
     return Object.fromEntries(Object.entries(server[field] || {}).map(([k, stored]) => {
       const encoded = server.origin === 'sepio' && server.secretKeys?.includes(k);
-      let v = stored;
-      if (encoded) { try { v = unprotect(stored) || ''; } catch { v = ''; } }
+      let v = stored, keyCorrupt = false;
+      if (encoded) {
+        try { v = unprotect(stored) || ''; keyCorrupt = !!stored && !v && stored.plain !== ''; }
+        catch { v = ''; keyCorrupt = true; }
+      }
       const secret = encoded || sensitive(k) || field === 'headers' || server.origin === 'local';
+      if (masked && keyCorrupt) return [k, { hasSecret: false, keyCorrupt: true, keyHint: '' }];
       return [k, masked && secret ? hint(v) : v];
     }));
   }

@@ -385,11 +385,22 @@ test('读坏的文件从空状态开始，写失败后仍通知并保留内存�
   const s = open(() => changes++);
   assert.deepEqual(s.list(), []);
   assert.equal(warn.mock.callCount(), 1);
-  fs.mkdirSync(file + '.tmp');
+  fs.mkdirSync(file + '.tmp'); // 旧的固定临时文件也可能仍占用这个名字。
+  const before = fs.readdirSync(path.dirname(file)).sort();
+  const rename = fs.renameSync;
+  const lock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === file) throw Object.assign(new Error('schedule file locked'), { code: 'EACCES' });
+    return rename(from, to);
+  });
   const added = s.add(def());
   assert.deepEqual(s.list(), [added]);
   assert.equal(error.mock.callCount(), 1);
   assert.equal(changes, 1);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).sort(), before);
+  lock.mock.restore();
+  s.update(added.id, { enabled: false });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).schedules[0].enabled, false);
 });
 
 // ---------- 接到空间上：app-server 的两种动作、跳过重叠、删空间停用、重启 ----------

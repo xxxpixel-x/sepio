@@ -660,7 +660,12 @@ test('startup routes on the spaces response and the pending probe updates the op
   const engines = Promise.withResolvers();
   const spaces = Promise.withResolvers();
   const requests = [];
-  const sp = space();
+  const sp = { ...space(), saveError: { message: 'disk full', at: 1, source: 'space' } };
+  const notices = [], app = state.app;
+  state.app = { ...app, corruptSpaces: 2, recoveredSpaces: 3, settingsCorrupt: { source: 'reset', quarantine: 'settings.json.corrupt.1' } };
+  t.after(() => { state.app = app; });
+  t.mock.method(element('#toasts'), 'appendChild', el => notices.push(el.textContent));
+  t.mock.method(globalThis, 'setTimeout', () => 1);
   globalThis.location = { hash: '#/space/' + sp.id };
   globalThis.EventSource = class { constructor(url) { this.url = url; } close() {} };
   globalThis.MutationObserver = class { observe() {} };
@@ -669,10 +674,14 @@ test('startup routes on the spaces response and the pending probe updates the op
     delete globalThis.location; delete globalThis.EventSource; delete globalThis.MutationObserver; delete globalThis.innerWidth;
   });
   t.mock.method(globalThis, 'setInterval', () => 1);
-  t.mock.method(globalThis, 'fetch', async (url) => {
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
     requests.push(url);
     if (url === '/api/engines') return engines.promise;
     if (url === '/api/spaces') return spaces.promise;
+    if (url.endsWith('/control')) {
+      assert.deepEqual(JSON.parse(opts.body), { action: 'retry-save' });
+      return Response.json({ ok: true, saveError: null });
+    }
     if (url.endsWith('/files')) return Response.json({ files: [] });
     if (url.endsWith('/context')) return Response.json({});
     assert.ok(url.endsWith('/history'), url);
@@ -686,7 +695,19 @@ test('startup routes on the spaces response and the pending probe updates the op
   spaces.resolve(Response.json([sp]));
   await settle();
   assert.equal(state.es?.url, '/api/spaces/' + sp.id + '/events');
+  assert.match(notices.join('\n'), /2 个空间未能打开/);
+  assert.match(notices.join('\n'), /已恢复 3 个空间/);
+  assert.match(notices.join('\n'), /settings\.json\.corrupt\.1/);
   state.es.onmessage({ data: JSON.stringify({ type: 'snapshot', space: sp }) });
+  assert.equal(element('#storageWarning').hidden, false);
+  assert.equal(element('#storageReason').textContent, 'disk full');
+  state.es.onmessage({ data: JSON.stringify({ type: 'storage_error', error: null }) });
+  assert.equal(element('#storageWarning').hidden, true);
+  state.es.onmessage({ data: JSON.stringify({ type: 'storage_error', error: sp.saveError }) });
+  element('#retrySave').dispatchEvent(new Event('click'));
+  await settle();
+  assert.ok(requests.includes('/api/spaces/' + sp.id + '/control'));
+  assert.equal(element('#storageWarning').hidden, true);
   const bar = element('#membersBar');
   assert.match(bar.innerHTML, /Member/);
   assert.doesNotMatch(bar.innerHTML, /不支持 skill\/MCP|has-logo/);
@@ -712,7 +733,7 @@ test('startup routes on the spaces response and the pending probe updates the op
 
 test('an open connections page updates its pending badges when the first probe settles', async (t) => {
   const engines = Promise.withResolvers();
-  const settings = { paths: {}, gemini: {}, providers: [{ id: 'p', name: 'Provider' }], customAcp: [{ id: 'test', name: 'ACP' }] };
+  const settings = { paths: {}, gemini: { keyCorrupt: true }, providers: [{ id: 'p', name: 'Provider', keyCorrupt: true }], customAcp: [{ id: 'test', name: 'ACP' }] };
   t.mock.method(globalThis, 'fetch', async (url) => {
     if (url === '/api/engines') return engines.promise;
     assert.equal(url, '/api/settings');
@@ -730,6 +751,7 @@ test('an open connections page updates its pending badges when the first probe s
   const panel = new Element();
   await connections.render(panel);
   assert.match(panel.innerHTML, /Provider/);
+  assert.equal(panel.innerHTML.match(/密钥无法解密，需要重新填写/g)?.length, 2);
   assert.match(panel.innerHTML, /正在检测/);
   assert.doesNotMatch(panel.innerHTML, /未安装|不可用/);
   engines.resolve(Response.json(detected));

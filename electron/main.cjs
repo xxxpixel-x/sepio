@@ -95,14 +95,17 @@ async function createWindow(url) {
   win.on('focus', () => win.flashFrame(false));
   // 设了定时任务：关窗口只是藏到托盘，定时任务照常运行；从托盘菜单或系统退出时才真的关
   win.on('close', (e) => {
-    if (!keepInTray || quitting) return;
-    e.preventDefault();
-    win.hide();
-    trayMenu();
-    trayNotice();
+    if (quitting) return;
+    if (keepInTray) {
+      e.preventDefault();
+      win.hide();
+      trayMenu();
+      trayNotice();
+    } else if (!confirmSaved()) e.preventDefault();
   });
   win.on('show', () => { if (!keepInTray) setTray(false); });
-  win.on('session-end', () => { quitting = true; }); // Windows 注销 / 关机：别拦着
+  win.on('session-end', () => { quitting = true; closeServer(); }); // Windows 注销 / 关机：尽力保存，不弹窗
+  win.webContents.on('will-prevent-unload', () => { quitting = false; });
   // F12 打开开发者工具，Ctrl+R 刷新
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
@@ -144,10 +147,26 @@ const notices = new Set();
 let tray = null;
 let keepInTray = false;
 let quitting = false;
+function closeServer() {
+  srv?.close();
+  srv = null;
+}
+function confirmSaved() {
+  while (srv) {
+    const unsaved = srv.flushAll();
+    if (!unsaved.length) return true;
+    const options = { type: 'warning', title: 'Sepio', message: tr('还有空间未能保存，退出会丢失未保存的改动。'),
+      detail: unsaved.map(s => s.title + ' · ' + s.error.message).join('\n'),
+      buttons: [tr('重试保存'), tr('仍要退出'), tr('取消关闭')], defaultId: 0, cancelId: 2, noLink: true };
+    const choice = win && !win.isDestroyed() && win.isVisible() ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options);
+    if (choice !== 0) return choice === 1;
+  }
+  return true;
+}
 function trayMenu() {
   tray?.setContextMenu(Menu.buildFromTemplate([
     { label: tr('打开 Sepio'), click: showWindow },
-    { label: tr('退出'), click: () => { quitting = true; app.quit(); } },
+    { label: tr('退出'), click: () => app.quit() },
   ]));
 }
 function setTray(on) {
@@ -253,8 +272,11 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  srv?.close();
+  closeServer();
   app.quit();
 });
-// 不是关窗口退出的（系统注销、任务栏“关闭窗口”之外的退出）也要结束 AI 进程；重复调用没关系
-app.on('before-quit', () => { quitting = true; srv?.close(); });
+app.on('before-quit', (e) => {
+  if (!confirmSaved()) { quitting = false; e.preventDefault(); return; }
+  quitting = true;
+});
+app.on('will-quit', closeServer);

@@ -2,6 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 // Short keys use the original Chinese copy. Long prompts have named keys.
 export const en = {
+  '设置文件格式不正确': 'Invalid settings file format',
+  '暂时无法读取设置：{0}': 'Settings could not be read: {0}',
+  '已重新读取设置，请核对连接后再保存。': 'Settings have been reloaded. Review the connections before saving.',
+  '还有空间未能保存，退出会丢失未保存的改动。': 'Some spaces could not be saved. Quitting will discard their unsaved changes.',
+  '重试保存': 'Retry saving',
+  '仍要退出': 'Quit anyway',
+  '取消关闭': 'Cancel',
   'tasks.improvements': 'You are “{0}”. Review the project files and shared memory in read-only mode. Suggest concrete improvements supported by what you found. Respect previous decisions and skip rejected or existing backlog items. Return only JSON {"ideas":["one sentence per suggestion"]}. Return an empty list when there are no new suggestions.',
   '请提出最多 {0} 条建议。': 'Suggest up to {0} improvements.',
   '待议清单已有事项\n{0}': 'Existing backlog items\n{0}',

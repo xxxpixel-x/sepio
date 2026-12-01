@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { directChild } from './paths.mjs';
+import { SPACE_LAYOUT } from './space-layout.mjs';
 import { appendRows, atomicWrite, readJsonLines, readRow, readVerified, replaceRows, reportRecovery, restoreSnapshot } from './persistence.mjs';
 import { applyPatch, createPatch, reversePatch, validPatch } from './text-merge.mjs';
 
@@ -37,10 +38,12 @@ function checkedPatch(entry, text, forward) {
 export class WorkspaceHistory {
   constructor(file, isSensitive) {
     this.historyFile = file;
-    this.historyLogFile = file.endsWith('.jsonl') ? file : file.replace(/\.json$/, '') + '.jsonl';
-    this.blobsDir = path.join(path.dirname(file), 'history-blobs');
+    this.historyLogFile = path.basename(file) === SPACE_LAYOUT.history ? path.join(path.dirname(file), SPACE_LAYOUT.historyLog)
+      : file.endsWith('.jsonl') ? file : file.replace(/\.json$/, '') + '.jsonl';
+    this.blobsDir = path.join(path.dirname(file), SPACE_LAYOUT.historyBlobs);
     this.isSensitive = isSensitive;
     this.history = [];
+    this.pendingRecords = [];
     this.byPath = new Map();
     this.logLength = 0;
     this.recoveryIssues = [];
@@ -110,11 +113,8 @@ export class WorkspaceHistory {
     directChild(path.dirname(this.blobsDir), path.basename(this.blobsDir));
     fs.mkdirSync(this.blobsDir, { recursive: true });
     const file = directChild(this.blobsDir, hash + '.txt');
-    try { fs.writeFileSync(file, text, { flag: 'wx' }); }
-    catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      this.blob(hash); // an interrupted first write must never become a checkpoint
-    }
+    if (fs.existsSync(file)) this.blob(hash);
+    else atomicWrite(file, text);
     return hash;
   }
 
@@ -208,7 +208,30 @@ export class WorkspaceHistory {
   }
 
   record(changes, by, extra = {}) {
-    if (!changes.length) return [];
+    const batch = this.queueRecord(changes, by, extra);
+    this.flushHistory();
+    return batch?.result || [];
+  }
+
+  // refresh 已移动了文件基线。把当时的内容和归属保留到写盘成功，再次扫描会漏掉这批改动。
+  queueRecord(changes, by, extra, onRecorded) {
+    if (!changes.length) return;
+    const batch = { changes, by, extra, onRecorded };
+    this.pendingRecords.push(batch);
+    return batch;
+  }
+
+  flushHistory() {
+    while (this.pendingRecords.length) {
+      const batch = this.pendingRecords[0];
+      batch.result = this.appendChanges(batch);
+      this.pendingRecords.shift(); // 日志已经追加，压缩失败也不能重复追加。
+      batch.onRecorded?.(batch.result);
+    }
+    this.compact();
+  }
+
+  appendChanges({ changes, by, extra }) {
     const entries = [];
     try {
       for (const c of changes) {
@@ -225,7 +248,6 @@ export class WorkspaceHistory {
       for (const e of entries.reverse()) { this.history.pop(); this.byPath.get(e.path).pop(); }
       throw err;
     }
-    this.compact();
     return entries.map(e => this.summary(e));
   }
 

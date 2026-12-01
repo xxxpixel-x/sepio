@@ -91,6 +91,10 @@
           <div class="members-bar" id="membersBar"></div>
           <div class="space-actions" id="spaceActions"></div>
         </header>
+        <div class="storage-warning" id="storageWarning" hidden>
+          <div role="alert"><strong data-i18n="保存失败，改动还在，正在重试">保存失败，改动还在，正在重试</strong><span id="storageReason"></span></div>
+          <button type="button" class="btn sm" id="retrySave" data-i18n="立即重试">立即重试</button>
+        </div>
         <div class="messages" id="messages"></div>
         <footer class="composer" id="composer">
           <div class="select-bar" id="selectBar" hidden></div>

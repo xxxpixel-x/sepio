@@ -136,6 +136,25 @@ test('memory.md 内容相同跳过写盘，文件缺失则重建', (t) => {
   assert.equal(read(mem.dir, 'memory.md'), content);
 });
 
+test('重开从更新的条目、整理状态或缺失的派生文件重建 memory.md', () => {
+  const dir = tempDir(), mem = openMemory(dir), md = path.join(dir, 'memory.md');
+  mem.append([fact]);
+  fs.appendFileSync(path.join(dir, 'entries.jsonl'), JSON.stringify({ ...sms, id: 2 }) + '\n');
+  fs.utimesSync(md, 100, 100);
+  openMemory(dir);
+  assert.match(read(dir, 'memory.md'), /登录用短信验证码/);
+  mem.compact();
+  const expected = read(dir, 'memory.md');
+  fs.writeFileSync(md, 'stale derived file');
+  fs.utimesSync(path.join(dir, 'entries.jsonl'), 100, 100);
+  fs.utimesSync(md, 200, 200);
+  openMemory(dir);
+  assert.equal(read(dir, 'memory.md'), expected);
+  fs.unlinkSync(md);
+  openMemory(dir);
+  assert.equal(read(dir, 'memory.md'), expected);
+});
+
 test('重整前第 1 层始终只在末尾追加，重整后按当时有效的条目重新开始', (t) => {
   const mem = openMemory(tempDir(t));
   assert.equal(mem.render(), '');

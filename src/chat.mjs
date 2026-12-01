@@ -225,8 +225,10 @@ export class Chat {
     const solo = h.members.length === 1;
     const longSession = this.longSession(member);
     const canResume = longSession || !!imported;
-    const outside = h.ws.begin?.() || [];
-    if (outside.length) h.emit({ type: 'files_changed', changes: outside });
+    try {
+      const outside = h.ws.begin?.() || [];
+      if (outside.length) h.emit({ type: 'files_changed', changes: outside });
+    } catch (err) { h.reportStorageError?.('history', err); }
     const turnAccess = this.turnAccess(member, api);
     const { access, asks } = turnAccess;
     const sig = sessionSig(member, solo, access, asks);
@@ -313,12 +315,19 @@ export class Chat {
     } finally {
       this.expireApprovals(msg);
       // 就算出错或被打断，它已经改了的文件也要记下来
-      const changes = h.ws.commit?.(member.name, msg.id, { access, writeTrace,
-        onExternal: changes => h.emit({ type: 'files_changed', changes }) }) || [];
-      if (changes.length) {
+      const recordChanges = changes => {
+        if (!changes?.length) return;
         msg.changes = changes;
         h.emit({ type: 'files_changed', changes });
-      }
+      };
+      try {
+        recordChanges(h.ws.commit?.(member.name, msg.id, { access, writeTrace,
+          onExternal: changes => h.emit({ type: 'files_changed', changes }),
+          onRecovered: changes => {
+            recordChanges(changes);
+            if (!msg.streaming) h.emit({ type: 'message_done', message: msg });
+          } }));
+      } catch (err) { h.reportStorageError?.('history', err); }
       msg.streaming = false;
       msg.durationMs = Date.now() - started;
       this.current = null;

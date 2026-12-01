@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { t as tr } from './i18n.mjs';
+import { SPACE_LAYOUT } from './space-layout.mjs';
 
 const MB = 1024 * 1024;
 const imageExt = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
@@ -20,7 +21,7 @@ function imageType(bytes) {
 
 export class Attachments {
   constructor(spaceDir, check) {
-    this.dir = path.resolve(spaceDir, 'attachments');
+    this.dir = path.resolve(spaceDir, SPACE_LAYOUT.attachments);
     this.check = check;
   }
 

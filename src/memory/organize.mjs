@@ -277,7 +277,7 @@ export function recordApprovedResults(memory, tasks, ctx = context([], freezeTas
   return record;
 }
 
-export async function organize(host, memory, { writer, since = memory.lastSeq, signal, limit = {}, recap, handoffs = [] }) {
+export async function organize(host, memory, { writer, since = memory.lastSeq, signal, limit = {}, recap, handoffs = [], archive = memory.archive } = {}) {
   const started = Date.now();
   const { lastSeq, retrySeqs, lastRejected } = memory.state();
   const retrying = new Set(retrySeqs);
@@ -293,8 +293,8 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
   const record = { at: started, writerId: writer.id, fromSeq: since, toSeq: Math.max(since, batch.at(-1)?.seq ?? 0),
     added: [], rejected: [], notes: [] };
   if (more) record.more = true;
-  memory.archive(batch.filter((m) => m.kind !== 'import'));
-  memory.archive(batch.filter((m) => m.kind === 'import'), { overwrite: true });
+  archive(batch.filter((m) => m.kind !== 'import'));
+  archive(batch.filter((m) => m.kind === 'import'), { overwrite: true });
   // 任务验收独立于整理成员；即使这次调用失败，结果也已经落盘。
   recordApprovedResults(memory, frozenTasks, ctx, record);
   if (!batch.length && !recapMessages.length && !handoffs.length) {

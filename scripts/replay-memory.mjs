@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { createSettings } from '../src/settings.mjs';
 import { createRegistry, CLI_ENGINE_IDS } from '../src/engines/index.mjs';
 import { openMemory } from '../src/memory/store.mjs';
+import { SPACE_LAYOUT } from '../src/space-layout.mjs';
 import { organize, isArchivableMessage } from '../src/memory/organize.mjs';
 
 /** 还原某个时间点 atTs 的子任务快照：未来验收、未来执行与未来打回意见一律隐藏。 */
@@ -45,7 +46,7 @@ export async function replaySpace({ spaceData, registry, writer, batchSize = 10,
   const workDir = outDir || fs.mkdtempSync(path.join(os.tmpdir(), 'sepio-replay-'));
   const cleanup = !outDir;
   try {
-    const memory = openMemory(path.join(workDir, 'memory'));
+    const memory = openMemory(path.join(workDir, SPACE_LAYOUT.memory));
     const allMessages = (spaceData.messages || [])
       .map((m, i) => ({ ...m, seq: Number.isInteger(m.seq) ? m.seq : i + 1 }))
       .sort((a, b) => a.seq - b.seq);

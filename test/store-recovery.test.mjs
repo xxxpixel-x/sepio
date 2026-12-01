@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Store, SPACE_SCHEMA_VERSION } from '../src/store.mjs';
+import { Space } from '../src/space.mjs';
 import { startServer } from '../src/app-server.mjs';
 import { apiRequest, makeSpace, tempDir } from './helpers.mjs';
 
@@ -254,4 +255,65 @@ test('shutdown flushes streaming progress and deleting a shared workspace remove
   assert.deepEqual(fs.readdirSync(other.dir), ['files']);
   assert.deepEqual(list(other.store.dir, other.id + '.json'), []);
   assert.equal(read(path.join(other.workspacePath, 'keep.txt')), 'external');
+});
+// Mixed generations: an older journal can coexist with newer cursors, archived
+// originals or references in the append-only memory store.
+for (const source of ['metadata', 'message', 'state', 'archive', 'entry', 'retract', 'recap', 'target', 'compacted']) {
+  test('message numbering reserves the high-water mark from ' + source + ' before numbering legacy messages', () => {
+    const space = makeSpace(tempDir()), data = structuredClone(space.data);
+    data.nextSeq = source === 'metadata' ? 101 : 2;
+    data.memoryAuto = false;
+    data.recap.uptoSeq = source === 'recap' ? 100 : 7;
+    data.recapTargetSeq = source === 'target' ? 100 : 9;
+    data.lastCompactedSeq = source === 'compacted' ? 100 : 8;
+    if (source === 'state') space.memory.setLastSeq(100);
+    if (source === 'archive') space.memory.archive([{ seq: 100, kind: 'user', text: 'reserved' }]);
+    if (source === 'entry' || source === 'retract') {
+      space.memory.append([{ type: 'fact', text: 'previous timeline', source: { messages: [2, source === 'entry' ? 100 : 6] } }]);
+      space.memory.retract(1, { seqAt: source === 'retract' ? 100 : 6 });
+    }
+    space.store.save(data);
+    const max = source === 'message' ? 100 : 3;
+    const messages = [{ id: 'known', seq: max, kind: 'user', text: 'earlier' }, { id: 'legacy', kind: 'ai', text: 'unnumbered' }];
+    fs.writeFileSync(space.store.logFile(space.id), messages.map(message => JSON.stringify({ v: 2, op: 'upsert', message })).join('\n') + '\n');
+    const store = new Store(space.store.dir);
+    const restored = new Space(store.load(space.id), { store, registry: space.registry, dataDir: path.dirname(store.dir) });
+    assert.deepEqual(restored.data.messages.map(m => m.seq), [max, 101]);
+    assert.equal(restored.data.nextSeq, 102);
+    assert.deepEqual([restored.data.recap.uptoSeq, restored.data.recapTargetSeq, restored.data.lastCompactedSeq],
+      [data.recap.uptoSeq, data.recapTargetSeq, data.lastCompactedSeq].map(n => Math.min(max, n)));
+    assert.equal(restored.memoryBacklog().needsRecap, false);
+    if (source === 'archive') assert.match(restored.memory.readMessage(100), /reserved/);
+  });
+}
+
+test('new inputs reach a resumed member after journal rollback, and undo refuses a conflicting file from the newer timeline', async () => {
+  const space = makeSpace(tempDir(), { maxTurns: 1 });
+  space.data.memoryAuto = false;
+  const id = space.data.members[0].id;
+  space.registry.runTurn = async () => ({ text: 'original reply', sessionId: 'fixture-session' });
+  await space.userMessage('first question', [], { only: id });
+  await Promise.all([...space.pendingOperations]);
+  const log = space.store.logFile(space.id), oldLog = fs.readFileSync(log);
+  space.writeFile('project.md', 'base\n');
+  const [edit] = space.writeFile('project.md', 'first edit\n');
+  const history = fs.readFileSync(space.ws.historyLogFile);
+  await space.userMessage('lost turn', [], { only: id });
+  await Promise.all([...space.pendingOperations]);
+  space.writeFile('project.md', 'newer conflicting edit\n');
+  const seen = space.data.memberState[id].seen;
+  fs.writeFileSync(log, oldLog);
+  fs.writeFileSync(space.ws.historyLogFile, history);
+  const store = new Store(space.store.dir);
+  const restored = new Space(store.load(space.id), { store, registry: space.registry, dataDir: path.dirname(store.dir) });
+  assert.ok(seen > restored.data.messages.length);
+  assert.equal(restored.data.memberState[id].seen, restored.data.messages.length);
+  const prompts = [];
+  restored.registry.runTurn = async (_engine, opts) => { prompts.push(opts); return { text: 'caught up', sessionId: opts.sessionId }; };
+  await restored.userMessage('question after rollback', [], { only: id });
+  await Promise.all([...restored.pendingOperations]);
+  assert.equal(prompts[0].sessionId, 'fixture-session');
+  assert.match(prompts[0].prompt, /question after rollback/);
+  assert.throws(() => restored.undo(edit.id), { conflict: true });
+  assert.equal(restored.ws.read('project.md'), 'newer conflicting edit\n');
 });

@@ -67,7 +67,13 @@ window.desktop?.onOpenSpace?.((id) => { location.hash = `#/space/${id}`; });
   void refreshEngines();
   await refreshSpaces();
   route();
-  const { backedUpLegacy, legacyBackupDir, desktop } = state.app;
+  const { backedUpLegacy, legacyBackupDir, desktop, corruptSpaces, recoveredSpaces, settingsCorrupt, settingsReadError } = state.app;
+  if (corruptSpaces) toast(tr('有 {0} 个空间未能打开，请检查数据目录中的原始文件。', [corruptSpaces]), 'error');
+  if (recoveredSpaces) toast(tr('已恢复 {0} 个空间的数据，请核对最近的消息和文件改动。', [recoveredSpaces]));
+  if (settingsCorrupt?.source === 'backup') toast(tr('设置文件已从备份恢复。'));
+  else if (settingsCorrupt?.source === 'invalid-backup') toast(tr('设置文件缺失，备份 {0} 也无法读取，当前使用默认设置。', [settingsCorrupt.file]), 'error');
+  else if (settingsCorrupt) toast(tr('设置文件损坏，原文件已备份到 {0}，当前使用默认设置。', [settingsCorrupt.quarantine]), 'error');
+  if (settingsReadError) toast(tr('暂时无法读取设置，当前使用默认设置。{0}', [settingsReadError.message]), 'error');
   if (backedUpLegacy && legacyBackupDir && load('rt:legacyNotified') !== legacyBackupDir) {
     store('rt:legacyNotified', legacyBackupDir);
     toast(tr('这个版本把空间分成了聊天空间和任务空间，旧版的 {0} 个空间已移到 {1}', [backedUpLegacy, legacyBackupDir]), 'info', desktop && {

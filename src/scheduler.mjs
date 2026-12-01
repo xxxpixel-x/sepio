@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { t as tr } from './i18n.mjs';
+import { atomicWrite } from './persistence.mjs';
 
 const MINUTE = 60_000;
 const GRACE = 2 * MINUTE;
@@ -156,8 +157,7 @@ export function createScheduler({ file, now = Date.now, setTimer = setTimeout, c
   function changed() {
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file + '.tmp', JSON.stringify(state, null, 2), 'utf8');
-      fs.renameSync(file + '.tmp', file);
+      atomicWrite(file, JSON.stringify(state, null, 2));
     } catch (error) {
       console.error(tr('保存定时任务失败：{0}', [error.message]));
     }

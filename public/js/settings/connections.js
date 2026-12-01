@@ -44,7 +44,8 @@ const edited = (input) => (input.type === 'checkbox' ? input.checked !== input.d
 
 function keyField(connection, placeholder) {
   const hint = connection.hasKey ? tr('已保存（{0}），留空表示不变', [connection.keyHint]) : placeholder;
-  return field('apiKey', tr('API 密钥'), '', hint, true);
+  const label = connection.keyCorrupt ? tr('API 密钥') + ' · ' + tr('密钥无法解密，需要重新填写') : tr('API 密钥');
+  return field('apiKey', label, '', hint, true);
 }
 
 const providerKey = (id) => `openai:${id}`;
@@ -106,7 +107,8 @@ async function render(el) {
       + field('baseUrl', tr('接口地址'), p.baseUrl, 'https://…/v1', true)
       + keyField(p, tr('填写 API key（本地模型可留空）'))
       + claudeCodeFields(p);
-    return connection(key, p.name || tr('新接口'), fields, button('delete', tr('删除接口'), 'danger'), `${p.name} ${p.baseUrl}`);
+    const clear = p.keyCorrupt || p.hasKey ? button('clear-key', tr('清除 key'), 'danger') : '';
+    return connection(key, p.name || tr('新接口'), fields, clear + button('delete', tr('删除接口'), 'danger'), `${p.name} ${p.baseUrl}`);
   }
 
 const ACP_COLORS = ['#1b885b', '#2a6ab0', '#6366f1', '#9333ea', '#d97706', '#c63b3b', '#db4f89', '#0d9488'];
@@ -148,7 +150,7 @@ const ACP_COLORS = ['#1b885b', '#2a6ab0', '#6366f1', '#9333ea', '#d97706', '#c63
     const gemFields = keyField(gem, tr('在 aistudio.google.com 创建'))
       + field('baseUrl', tr('接口地址'), gem.baseUrl, GEMINI_BASE_URL, true);
     const gemini = connection('gemini', 'Gemini API', gemFields,
-      gem.hasKey ? button('clear-key', tr('清除 key'), 'danger') : '');
+      gem.hasKey || gem.keyCorrupt ? button('clear-key', tr('清除 key'), 'danger') : '');
     const presets = PRESETS.map(([name], i) =>
       `<button type="button" class="btn sm" data-act="preset" data-preset="${i}">${esc(name)}</button>`).join('');
     const add = item('add', ICON.plus, tr('添加接口'), '', `<div class="preset-row">${presets}${button('preset', tr('自定义'))}</div>`);
@@ -227,7 +229,8 @@ const ACP_COLORS = ['#1b885b', '#2a6ab0', '#6366f1', '#9333ea', '#d97706', '#c63
     } else if (isDraft(key) || key.startsWith('openai:')) {
       // providers 是整表替换。以最新的已保存列表为底，只叠加本行的操作。
       const latest = await api('/api/settings');
-      const providers = latest.providers.map(({ id, name, model, baseUrl }) => ({ id, name, model, baseUrl }));
+      const providers = latest.providers.map(({ id, name, model, baseUrl, anthropicUrl, claudeCode, contextWindow }) =>
+        ({ id, name, model, baseUrl, anthropicUrl, claudeCode, contextWindow }));
       if (isDraft(key)) {
         if (providers.length >= 20) throw new Error(tr('最多可添加 20 个接口'));
         providers.push(values);
@@ -235,6 +238,7 @@ const ACP_COLORS = ['#1b885b', '#2a6ab0', '#6366f1', '#9333ea', '#d97706', '#c63
         const i = providers.findIndex((p) => providerKey(p.id) === key);
         if (i < 0) throw new Error(tr('接口已删除'));
         if (action === 'delete') providers.splice(i, 1);
+        else if (action === 'clear-key') providers[i].apiKey = '';
         else Object.assign(providers[i], values);
       }
       body = { providers };

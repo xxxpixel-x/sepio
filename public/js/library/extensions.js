@@ -12,7 +12,8 @@ function mcpEditor(server = {}) {
     + '<div data-stdio>' + field(tr('命令'),input('command',server.command)) + field(tr('参数（每行一个）'),
       `<textarea name="args" rows="3">${esc(server.args?.join('\n'))}</textarea>`) + '</div><div data-http>' + field('URL',input('url',server.url)) + '</div>'
     + vars.map(({group,key,v},i) => field(group + ' · ' + key, input('var' + i,typeof v === 'string' ? v : '',
-      `type="${typeof v === 'string' ? 'text' : 'password'}" placeholder="${esc(v?.keyHint || '')}" autocomplete="off"`))
+      `type="${typeof v === 'string' ? 'text' : 'password'}" placeholder="${esc(v?.keyHint || '')}" autocomplete="off"`)
+      + (v?.keyCorrupt ? `<small class="err">${esc(tr('密钥无法解密，需要重新填写'))}</small>` : ''))
       + `<label class="check-row"><input type="checkbox" name="clear${i}"> ${esc(tr('清除 {0}',[key]))}</label>`).join('')
     + '<fieldset><legend>' + tr('添加密钥') + '</legend><div data-keys></div>' + button('key',tr('添加一行')) + '</fieldset>',
   f => {

@@ -178,7 +178,7 @@ export class Workspace extends WorkspaceHistory {
     return this.record(this.refresh({ verifyContent: true }), '外部修改', { attribution: 'external' });
   }
 
-  commit(by, msgId, { access, writeTrace, onExternal } = {}) {
+  commit(by, msgId, { access, writeTrace, onExternal, onRecovered } = {}) {
     const changes = this.refresh({ verifyContent: true, paths: writeTrace?.paths });
     const paths = new Set((writeTrace?.paths ?? []).map(pathKey));
     const traced = !writeTrace?.ranCommand && (writeTrace?.tracked || paths.size > 0);
@@ -187,11 +187,15 @@ export class Workspace extends WorkspaceHistory {
       if (access === 'read' || (traced && !paths.has(pathKey(c.path)))) external.push(c);
       else member.push(c);
     }
-    if (external.length) {
-      const recorded = this.record(external, '外部修改', { attribution: 'external' });
-      onExternal?.(recorded);
+    this.queueRecord(external, '外部修改', { attribution: 'external' }, onExternal);
+    const batch = this.queueRecord(member, by, { msgId, attribution: traced ? 'engine' : 'snapshot' });
+    try { this.flushHistory(); }
+    catch (err) {
+      if (batch?.result) onRecovered?.(batch.result); // 已追加，但压缩失败。
+      else if (batch) batch.onRecorded = onRecovered;
+      throw err;
     }
-    return this.record(member, by, { msgId, attribution: traced ? 'engine' : 'snapshot' });
+    return batch?.result || [];
   }
 
   acceptCopy(rel) { this.refreshFile(rel); }

@@ -1,5 +1,15 @@
 // Short keys use the original Chinese copy. Long prompts have named keys.
 export const en = {
+  '保存失败': 'Save failed',
+  '保存失败，改动还在，正在重试': 'Save failed. Your changes are still here. Retrying…',
+  '立即重试': 'Retry now',
+  '密钥无法解密，需要重新填写': 'This key could not be decrypted. Enter it again.',
+  '有 {0} 个空间未能打开，请检查数据目录中的原始文件。': 'Could not open {0} of your spaces. Check the original files in the data directory.',
+  '已恢复 {0} 个空间的数据，请核对最近的消息和文件改动。': 'Recovered data for {0} of your spaces. Check the latest messages and file changes.',
+  '设置文件已从备份恢复。': 'Settings were restored from a backup.',
+  '设置文件缺失，备份 {0} 也无法读取，当前使用默认设置。': 'The settings file is missing and the backup at {0} could not be read. Default settings are in use.',
+  '设置文件损坏，原文件已备份到 {0}，当前使用默认设置。': 'The settings file was damaged. The original was saved to {0}. Default settings are in use.',
+  '暂时无法读取设置，当前使用默认设置。{0}': 'Settings could not be read. Default settings are in use. {0}',
   '定时优化': 'Scheduled review',
   '定时优化 · {0}': 'Scheduled review · {0}',
   '找可以改进的地方': 'Suggest improvements',

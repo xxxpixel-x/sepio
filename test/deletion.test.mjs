@@ -5,7 +5,59 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { recompressImport } from '../src/imports.mjs';
 import { startServer } from '../src/app-server.mjs';
+import { Workspace } from '../src/workspace.mjs';
 import { apiRequest, makeSpace, tempDir, until, beginTask } from './helpers.mjs';
+
+for (const shared of [true, false]) {
+  test('full managed-space lifecycle cleans all internal files with ' + (shared ? 'a shared' : 'an exclusive') + ' workspace', async t => {
+    const root = tempDir(), owner = makeSpace(root, { maxTurns: 1, access: 'run' });
+    owner.data.memoryAuto = false;
+    owner.registry.runTurn = async (_engine, opts) => {
+      if (isMemoryCall(opts)) return MEMORY_IDLE;
+      if (opts.system.includes('这次任务协作的协调者')) return { text: JSON.stringify({ tasks: [{ id: 'T1', title: '整理', assignee: 'Alice', spec: '整理文件' }] }) };
+      if (opts.system.includes('请你审阅计划')) return { text: '[同意]' };
+      return { text: '已整理。\n结果：完成' };
+    };
+    const photo = owner.attachments.stage({ name: 'sample.png', data: 'iVBORw0KGgo=' });
+    const msg = await owner.userMessage('整理文件', [photo.id]);
+    await until(() => owner.running, busy => !busy);
+    assert.ok(owner.data.messages.some(m => m.kind === 'ai' && !m.streaming));
+    assert.ok(fs.existsSync(owner.attachments.pathOf(photo)));
+    owner.writeFile('共享文档.md', 'shared project');
+    assert.ok(owner.ws.historyList().length);
+    assert.ok(fs.readdirSync(owner.ws.blobsDir).length);
+    await owner.organizeMemory({ manual: true });
+    assert.ok(owner.memory.lastSeq >= msg.seq);
+    assert.ok(owner.memory.logs().length);
+    assert.match(owner.memory.readMessage(msg.seq), /整理文件/);
+    await beginTask(owner, { objective: '整理项目', discuss: false, autoApprove: true });
+    await until(() => owner.run.data.status, s => s === 'plan_review');
+    await owner.runAction('approve-plan');
+    await until(() => owner.run.data.status, s => s === 'done');
+    assert.ok(owner.memory.entries().some(e => e.type === 'result'));
+    // 托管空间直接执行；在真实轮次目录中也放入曾经中断的工作副本留下的历史文件。
+    new Workspace(owner.workspacePath, path.join(owner.run.dir, 'T1-scratch-history.json'));
+    owner.shutdown();
+    if (shared) {
+      const other = makeSpace(root, { workspace: { type: 'folder', path: owner.workspacePath } });
+      other.data.kind = 'task';
+      other.data.workspace.managedSpaceId = owner.id;
+      other.shutdown();
+    }
+    for (const name of ['messages.jsonl.bak', 'history.json.bak', 'history.jsonl.corrupt.17', 'history.jsonl.tmp-old',
+      'messages.jsonl.bak.123.1.tmp', 'orphan.tmp']) fs.writeFileSync(path.join(owner.dir, name), 'fixture');
+    for (const suffix of ['.corrupt.17', '.bak.123.1.tmp']) fs.writeFileSync(owner.store.file(owner.id) + suffix, 'fixture');
+    const server = await startServer({ port: 0, mock: true, dataDir: path.dirname(owner.store.dir) });
+    t.after(() => server.close());
+    const res = await apiRequest(server, '/api/spaces/' + owner.id, 'DELETE');
+    assert.equal(res.status, 200, await res.text());
+    assert.deepEqual(fs.readdirSync(owner.store.dir).filter(n => n.startsWith(owner.id + '.json')), []);
+    if (shared) {
+      assert.deepEqual(fs.readdirSync(owner.dir), ['files']);
+      assert.equal(fs.readFileSync(path.join(owner.workspacePath, '共享文档.md'), 'utf8'), 'shared project');
+    } else assert.equal(fs.existsSync(owner.dir), false);
+  });
+}
 
 for (const relation of ['subdirectory', 'ancestor', 'directory link']) {
   test(`deleting a managed space preserves another space using its ${relation}`, async (t) => {

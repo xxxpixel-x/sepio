@@ -32,7 +32,8 @@ export function renderSpaceList() {
   if (filterBar) filterBar.hidden = state.spaces.length < 2 && !filtering;
   if (!state.spaces.length) { list.innerHTML = emptyHtml(tr('还没有空间'), 'empty-list'); return; }
   // 右上角：需要你的事优先（等你确认 > 任务等你），否则显示最后一条消息的时间
-  const side = (s) => (s.waiting ? `<b class="tag">${tr('等你确认')}</b>`
+  const side = (s) => (s.saveError ? `<b class="tag">${tr('保存失败')}</b>`
+    : s.waiting ? `<b class="tag">${tr('等你确认')}</b>`
     : s.needsYou ? `<b class="tag">${tr('等你处理')}</b>`
       : `<span class="when">${relTime(s.lastAt || s.updatedAt)}</span>`);
   // 图标区分两类空间；正在干活的空间图标旁有一个小点，结束了的任务空间变淡

@@ -11,6 +11,7 @@ import { assertTaskSpaceAccess } from './access.mjs';
 import { Space, storedKind, folderKey } from './space.mjs';
 import { containsPath, directChild, pathsOverlap, physicalPath } from './paths.mjs';
 import { acpLaunch, createSettings } from './settings.mjs';
+import { SPACE_LAYOUT } from './space-layout.mjs';
 import { detect as detectAcp } from './engines/acp.mjs';
 import { createRegistry, CLI_ENGINE_IDS } from './engines/index.mjs';
 import { createRoleLibrary } from './roles.mjs';
@@ -106,7 +107,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (real === path.parse(real).root || !(stat ? stat.isDirectory() : allowMissing)) throw folderDenied();
       if (systemRoot && (containsPath(realSystemRoot, real) || containsPath(systemRoot, dir))) throw folderDenied();
       if (managedId !== undefined) {
-        const files = directChild(spaceDirectory(store.dir, managedId), 'files');
+        const files = directChild(spaceDirectory(store.dir, managedId), SPACE_LAYOUT.files);
         if (path.relative(physicalPath(files), real) !== '') throw folderDenied();
       } else if (containsPath(dataRoot, real) || containsPath(real, dataRoot) || containsPath(dataDir, dir) || containsPath(dir, dataDir)) throw folderDenied();
       return real;
@@ -195,7 +196,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
   const hub = new EventEmitter();
   hub.setMaxListeners(100);
   let hubTimer = null;
-  const LIST_EVENTS = new Set(['state', 'approval', 'run', 'message_done', 'snapshot']);
+  const LIST_EVENTS = new Set(['state', 'approval', 'run', 'message_done', 'snapshot', 'storage_error']);
   // 任务空间开始 / 停止“依次直接改”时，告诉用同一个文件夹的聊天空间（文件面板的锁、发言权限）
   const locks = new Map();
   const refreshLocks = () => {
@@ -303,7 +304,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       addSpace(new Space(data, deps));
       unopenedFolders.delete(data.id);
     } catch (e) {
-      if (e.historyFile) store.corruptRecords.push({ id: data.id, file: e.historyFile, reason: e.message });
+      store.corruptRecords.push({ id: data.id, file: e.historyFile || store.file(data.id), reason: e.message });
       console.warn(tr('跳过无法打开的空间：'), e.message);
     }
   }
@@ -533,7 +534,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       const recoveryIssues = [...store.recoveryIssues, ...[...spaces.values()].flatMap(s => s.ws.recoveryIssues.map(issue => ({ id: s.id, ...issue })))];
       return sendJson(res, 200, { mock, desktop: !!hooks.desktop, platform: process.platform, dataDir, language: settings.get().language, locales: locales(), resolvedLanguage: language(),
         recoveredSpaces: new Set(recoveryIssues.map(issue => issue.id)).size, corruptSpaces: new Set(store.corruptRecords.map(issue => issue.id)).size,
-        recoveryIssues, corruptRecords: store.corruptRecords,
+        recoveryIssues, corruptRecords: store.corruptRecords, settingsCorrupt: settings.settingsCorrupt, settingsReadError: settings.settingsReadError,
         backedUpLegacy, legacyBackupDir: backedUpLegacy ? legacyBackupDir : null, quotaWarn: QUOTA_WARN });
     }
     if (p === '/api/engines' && method === 'GET') {
@@ -661,6 +662,23 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       const arg = m[3];
       const tail = m[4] || '';
       if (space.deleting && method !== 'GET' && method !== 'DELETE') return sendJson(res, 409, { error: tr('这个空间正在删除，请稍等') });
+      if (sub === '/control' && method === 'POST') {
+        const { action, memberId } = await readJson(req);
+        if (action === 'retry-save') {
+          space.save();
+          return sendJson(res, 200, { ok: !space.saveError, saveError: space.saveError });
+        }
+        space.assertUnarchived();
+        const actions = {
+          stop: () => space.stop(),
+          skip: () => space.skip(),
+          continue: () => space.continueDiscussion(),
+          ask: () => space.ask(memberId),
+        };
+        if (!Object.hasOwn(actions, action)) return sendJson(res, 400, { error: tr('未知操作：{0}', [action]) });
+        actions[action]();
+        return sendJson(res, 200, { ok: true });
+      }
       if (method !== 'GET' && !(sub === '' && method === 'DELETE') && !(sub === '/run' && arg === 'round-restore' && method === 'POST')) space.assertUnarchived();
 
       if (sub === '' && method === 'GET') return sendJson(res, 200, space.toJSON());
@@ -753,18 +771,6 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (sub === '/transfer' && !arg && method === 'POST') {
         return sendJson(res, 200, await space.transfer(await readJson(req)));
       }
-      if (sub === '/control' && method === 'POST') {
-        const { action, memberId } = await readJson(req);
-        const actions = {
-          stop: () => space.stop(),
-          skip: () => space.skip(),
-          continue: () => space.continueDiscussion(),
-          ask: () => space.ask(memberId),
-        };
-        if (!actions[action]) return sendJson(res, 400, { error: tr('未知操作：{0}', [action]) });
-        actions[action]();
-        return sendJson(res, 200, { ok: true });
-      }
       if (sub === '/files' && method === 'GET') {
         return sendJson(res, 200, { root: space.workspacePath, truncated: space.ws.truncated, files: space.ws.list() });
       }
@@ -809,6 +815,8 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
   });
   const actualPort = server.address().port;
   const cookieName = `sepio_sid_${actualPort}`;
+  const unsavedSpaces = () => [...spaces.values()].filter(s => s.saveError && !s.deleted)
+    .map(s => ({ id: s.id, title: s.data.title, error: s.saveError }));
 
   return {
     url: `http://localhost:${actualPort}`,
@@ -819,12 +827,17 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     allowFolder: (dir) => withLanguage(language, () => allowFolder(dir)),
     registry,
     language,
+    unsavedSpaces,
+    flushAll() {
+      for (const s of spaces.values()) s.flushSync();
+      return unsavedSpaces();
+    },
     stopAll() { for (const s of spaces.values()) s.stop(); },
     // 退出时结束所有 AI 进程（包括任务协作里的），不留在后台继续花额度、改文件
     close() {
       scheduler.stop();
       for (const s of spaces.values()) s.shutdown();
-      store.flushSync();
+      clearTimeout(hubTimer);
       if (server.listening) server.close();
     },
   };

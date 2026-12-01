@@ -7,6 +7,7 @@ import { directChild, physicalPath } from './paths.mjs';
 import { appendLines, atomicWrite, encodeLines, readJsonLines, readVerified, reportRecovery } from './persistence.mjs';
 import { assertSpaceId, checkVersion, metadata, validOp, verifyLog, SPACE_SCHEMA_VERSION } from './space-journal.mjs';
 import { writeInBackground } from './store-writer.mjs';
+import { SPACE_LAYOUT, isStorageFile } from './space-layout.mjs';
 
 export { assertSpaceId, SPACE_SCHEMA_VERSION };
 export const KINDS = ['chat', 'task'];
@@ -68,8 +69,8 @@ export class Store {
 
   logFile(id) {
     const dir = spaceDirectory(this.dir, id);
-    directChild(dir, 'messages.jsonl.bak');
-    return directChild(dir, 'messages.jsonl');
+    directChild(dir, SPACE_LAYOUT.messages + '.bak');
+    return directChild(dir, SPACE_LAYOUT.messages);
   }
 
   load(id) {
@@ -280,15 +281,14 @@ export class Store {
     const clean = (dir, base, protectedFile) => {
       if (!fs.existsSync(dir)) return;
       for (const entry of fs.readdirSync(dir)) {
-        if (entry !== base + '.bak' && !entry.startsWith(base + '.corrupt.')
-            && !entry.startsWith(base + '.tmp') && !(entry.startsWith(base + '.') && entry.endsWith('.tmp'))) continue;
+        if (entry === base || !isStorageFile(entry, base)) continue;
         const file = path.join(dir, entry);
         if (!protectedFile?.(file)) fs.rmSync(file, { force: true });
       }
       const primary = path.join(dir, base);
       if (!protectedFile?.(primary)) fs.rmSync(primary, { force: true });
     };
-    clean(spaceDirectory(this.dir, id), 'messages.jsonl', inUse);
+    clean(spaceDirectory(this.dir, id), SPACE_LAYOUT.messages, inUse);
     clean(this.dir, name);
   }
 }

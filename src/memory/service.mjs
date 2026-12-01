@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { t as tr } from '../i18n.mjs';
+import { SPACE_LAYOUT } from '../space-layout.mjs';
+import { visible } from '../prompts.mjs';
 import { openMemory } from './store.mjs';
 import { manualRecord } from './rules.mjs';
 import { archivableView, organize, pendingMessageViews, recordApprovedResults, recordPlanDecisions } from './organize.mjs';
@@ -16,7 +18,8 @@ export function messagesSince(messages, since = 0) {
 }
 
 export function createMemoryService(host) {
-  const memory = openMemory(path.join(host.dir, 'memory'));
+  const memory = openMemory(path.join(host.dir, SPACE_LAYOUT.memory), { deferRestore: true });
+  let archiveDirty = false, recordsDirty = false;
   let approvedSeen = '';
   let run = null, controller = null, again = false, manualAgain = false;
   let timer = null, timerClock, firstPendingAt = null, backingOff = false;
@@ -25,12 +28,22 @@ export function createMemoryService(host) {
   const autoEnabled = () => host.memoryAuto && host.auto !== false;
   const stopped = () => host.deleting || host.deleted || host.closing || host.archived;
   const changed = () => host.emit({ type: 'memory_changed' });
+  const mutableArchive = m => m.kind === 'import' || m.decisionRevision || m.changes?.length;
+
+  function archiveBatch(batch, options) {
+    try { memory.archive(batch, options); }
+    catch (err) {
+      archiveDirty = true;
+      host.reportStorageError('archive', err);
+      throw err;
+    }
+  }
 
   function archiveMessage(msg, { overwrite = false } = {}) {
     if (!Number.isInteger(msg?.seq)) return;
     const view = archivableView(msg);
     if (!view) return;
-    try { memory.archive([view], { overwrite }); } catch (e) { console.warn(tr('归档消息失败：'), e.message); }
+    try { archiveBatch([view], { overwrite }); } catch { /* 下次保存时补齐整份归档 */ }
   }
 
   function archiveSnapshot() {
@@ -39,13 +52,14 @@ export function createMemoryService(host) {
       if (!Number.isInteger(m.seq)) continue;
       const view = archivableView(m);
       if (!view) continue;
-      if (m.kind === 'import') toOverwrite.push(view);
+      if (mutableArchive(m)) toOverwrite.push(view);
       else toWrite.push(view);
     }
     try {
-      if (toWrite.length) memory.archive(toWrite);
-      if (toOverwrite.length) memory.archive(toOverwrite, { overwrite: true });
-    } catch (e) { console.warn(tr('归档消息失败：'), e.message); }
+      if (toWrite.length) archiveBatch(toWrite);
+      if (toOverwrite.length) archiveBatch(toOverwrite, { overwrite: true });
+      archiveDirty = false;
+    } catch { /* 保留 archiveDirty，继续退避重试 */ }
   }
 
   function rollover(seq) {
@@ -144,7 +158,8 @@ export function createMemoryService(host) {
       if (view.kind === 'user') userCount++;
       chars += view.text.length + view.changes.join(' ').length;
     }
-    const needsRecap = host.recapTargetSeq > (host.recap?.uptoSeq || 0);
+    const upto = host.recap?.uptoSeq || 0;
+    const needsRecap = host.recapTargetSeq > upto && host.messages(upto).some(m => m.seq <= host.recapTargetSeq && visible(m));
     const hasHandoffs = host.pendingHandoffNotes.length > 0;
     const meetsThreshold = userCount >= host.memoryMinUserMessages || chars >= host.memoryMinChars || count >= 40 || retrySeqs.length > 0;
     const hitsBatchCap = count >= 40 || chars >= 30000;
@@ -229,7 +244,7 @@ export function createMemoryService(host) {
         if (signal.aborted) return;
         const recap = { ...host.recap, targetSeq: host.recapTargetSeq };
         const handoffs = host.pendingHandoffNotes.slice();
-        const r = await organize(host, memory, { writer, signal, recap, handoffs });
+        const r = await organize(host, memory, { writer, signal, recap, handoffs, archive: archiveBatch });
         if (signal.aborted) return;
         if (r.error) recordFailure(r.error);
         else {
@@ -334,24 +349,46 @@ export function createMemoryService(host) {
   function archiveEvent(ev) {
     if (ev.type === 'snapshot') archiveSnapshot();
     else if ((ev.type === 'message' || ev.type === 'message_done') && ev.message) {
-      archiveMessage(ev.message, { overwrite: (ev.message.kind === 'import' || !!ev.message.decisionRevision) && ev.type === 'message_done' });
+      archiveMessage(ev.message, { overwrite: ev.type === 'message_done' && !!mutableArchive(ev.message) });
     }
   }
 
   function onEvent(ev) {
     if (ev.type === 'state' && ev.running) clearTimer({ resetPendingAt: false });
     const action = trigger(ev);
-    if (action === 'approved') {
-      try { recordApproved(host.tasks()); } catch (e) { console.warn(tr('写入任务结果到记忆库失败：'), e.message); }
-    } else if (action === 'debounced') schedule();
+    if (action === 'approved') writeRecords(() => recordApproved(host.tasks()));
+    else if (action === 'debounced') schedule();
+  }
+
+  function writeRecords(write) {
+    try { return write(); }
+    catch (err) {
+      recordsDirty = true;
+      host.reportStorageError('memory', err);
+    }
+  }
+
+  function restoreRecords(runs) {
+    writeRecords(() => {
+      for (const round of runs) {
+        recordPlanDecisions(memory, round);
+        recordApproved(host.memoryTasks?.(round) || round.tasks || []);
+        recordRoundSummary(round);
+      }
+      memory.restoreMarkdown();
+      recordsDirty = false;
+    });
+  }
+
+  function retryWrites(runs) {
+    if (archiveDirty) archiveSnapshot();
+    if (recordsDirty) restoreRecords(runs);
+    return !archiveDirty && !recordsDirty;
   }
 
   function restore(runs) {
-    for (const round of runs) {
-      recordPlanDecisions(memory, round);
-      recordApproved(host.memoryTasks?.(round) || round.tasks || []);
-      recordRoundSummary(round);
-    }
+    archiveSnapshot();
+    restoreRecords(runs);
     approvedSeen = approvedKey();
     if (autoEnabled() && (host.allMessages.length || host.recapTargetSeq > host.recap.uptoSeq || host.pendingHandoffNotes.length || memory.state().retrySeqs.length)) {
       schedule();
@@ -378,7 +415,11 @@ export function createMemoryService(host) {
   }
 
   return {
-    memory, archiveMessage, archiveSnapshot, archiveEvent, rollover, resolveWriter, recordApproved, recordPlan, recordRoundSummary, recordDropped, approvedKey,
+    memory, archiveMessage, archiveSnapshot, archiveEvent, retryWrites, rollover, resolveWriter, recordDropped, approvedKey,
+    get archiveDirty() { return archiveDirty; },
+    recordApproved: tasks => writeRecords(() => recordApproved(tasks)),
+    recordPlan: round => writeRecords(() => recordPlan(round)),
+    recordRoundSummary: round => writeRecords(() => recordRoundSummary(round)),
     backlog, clearTimer, schedule, organize: organizeMemory, recordOrganizerRun, applyAction, view, trigger, onEvent, restore,
     updateSettings, addHandoff, abort,
     get autoEnabled() { return autoEnabled(); },

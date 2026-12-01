@@ -5,12 +5,72 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runJsonl, AbortedError } from '../src/engines/proc.mjs';
 import { Space } from '../src/space.mjs';
-import { tempDir, makeSpace, until, settleSpace, beginTask } from './helpers.mjs';
+import { Store } from '../src/store.mjs';
+import { desktopNotifications } from './fixtures/desktop-notifications.mjs';
+import { apiRequest, tempDir, makeSpace, until, settleSpace, beginTask } from './helpers.mjs';
 
 // 一个先输出一行、之后隔 gapMs 再输出一行就退出的“CLI”
 const cli = (gapMs) => ({
   cmd: process.execPath,
   args: ['-e', `console.log('{"n":1}'); setTimeout(() => console.log('{"n":2}'), ${gapMs});`],
+});
+
+test('desktop close and quit allow retry, discard or cancellation while the headless server stays live on cancellation', async t => {
+  const { server, win, app, dialog } = await desktopNotifications(t);
+  const res = await apiRequest(server, '/api/spaces', 'POST', { title: '退出测试', members: [{ engine: 'codex', name: 'Alice' }] });
+  const { id } = await res.json();
+  const save = Store.prototype.save;
+  let locked = true, prompts = 0;
+  t.mock.method(Store.prototype, 'save', function (data) {
+    if (locked && data.id === id) throw new Error('disk full');
+    return save.call(this, data);
+  });
+  const choices = [0, 2];
+  dialog.showMessageBoxSync = (_win, options) => {
+    prompts++;
+    assert.deepEqual(options.buttons, ['重试保存', '仍要退出', '取消关闭']);
+    assert.equal(options.cancelId, 2);
+    assert.match(options.detail, /退出测试.*disk full/);
+    return choices.shift();
+  };
+  const close = { preventDefault: t.mock.fn() };
+  win.emit('close', close);
+  assert.equal(prompts, 2);
+  assert.equal(close.preventDefault.mock.callCount(), 1);
+  assert.equal((await (await apiRequest(server, '/api/spaces/' + id)).json()).saveError.message, 'disk full');
+  choices.push(2);
+  app.emit('before-quit', close);
+  assert.equal(close.preventDefault.mock.callCount(), 2);
+  dialog.showMessageBoxSync = () => { locked = false; return 0; };
+  win.emit('close', close);
+  assert.equal(close.preventDefault.mock.callCount(), 2);
+  assert.equal((await (await apiRequest(server, '/api/spaces/' + id)).json()).saveError, null);
+  locked = true;
+  const discard = dialog.showMessageBoxSync = t.mock.fn(() => 1);
+  app.emit('before-quit', close);
+  win.emit('close', close);
+  assert.equal(discard.mock.callCount(), 1);
+  assert.equal(close.preventDefault.mock.callCount(), 2);
+  win.emit('session-end');
+  assert.equal(discard.mock.callCount(), 1);
+});
+
+test('hiding to the tray keeps running; session end flushes once without opening a dialog', async t => {
+  const { server, win, dialog } = await desktopNotifications(t);
+  const { id } = await (await apiRequest(server, '/api/spaces', 'POST', { members: [{ engine: 'codex', name: 'Alice' }] })).json();
+  const schedule = await apiRequest(server, '/api/schedules', 'POST', { spaceId: id, rule: { type: 'interval', minutes: 60 },
+    action: { type: 'message', text: 'scheduled' } });
+  assert.equal(schedule.status, 201, await schedule.text());
+  const save = t.mock.method(Store.prototype, 'save', () => { throw new Error('disk full'); });
+  dialog.showMessageBoxSync = () => assert.fail('unexpected dialog');
+  const preventDefault = t.mock.fn();
+  win.emit('close', { preventDefault });
+  assert.equal(preventDefault.mock.callCount(), 1);
+  assert.equal(win.isVisible(), false);
+  assert.equal(save.mock.callCount(), 0);
+  assert.equal((await apiRequest(server, '/api/spaces/' + id)).status, 200);
+  win.emit('session-end');
+  assert.equal(save.mock.callCount(), 1);
 });
 
 test('a CLI that goes silent is stopped, but waiting on the person does not count', async () => {

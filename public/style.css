@@ -306,6 +306,11 @@ input[type="checkbox"]:not([role="switch"]):disabled, input[type="radio"]:disabl
 
 /* ---------- space ---------- */
 .space { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.storage-warning { display: flex; align-items: center; justify-content: space-between; flex: none; gap: var(--sp-3); padding: var(--sp-2) var(--sp-4); background: color-mix(in srgb, var(--danger) 8%, var(--panel)); border-bottom: 1px solid var(--border); font-size: var(--fs-sm); }
+.storage-warning > div { min-width: 0; }
+.storage-warning strong { color: var(--danger); }
+.storage-warning span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.storage-warning button { flex: none; }
 /* 顶栏：标题、成员、操作在一行，窄了成员换到第二行 */
 .space-head { display: flex; align-items: center; gap: var(--sp-3); padding: 0 var(--sp-3) 0 var(--sp-5); min-height: var(--bar-h); border-bottom: 1px solid var(--border); flex-wrap: wrap; flex: none; }
 .space-kind { color: var(--muted); display: inline-flex; flex: none; }

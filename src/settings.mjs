@@ -4,6 +4,7 @@ import { t as tr } from './i18n.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { atomicWrite, readVerified } from './persistence.mjs';
 import { splitArgs, meta as acpMeta } from './engines/acp.mjs';
 import { connectionOrigin, GEMINI_BASE_URL } from '../public/js/settings/connection-origin.js';
 
@@ -24,6 +25,23 @@ const defaults = (pathKeys) => ({
 const validPct = (n) => Number.isInteger(n) && (n === 0 || (n >= 10 && n <= 95));
 const validWindow = (n) => Number.isSafeInteger(n) && n >= 1024 && n <= 4000000;
 const str = (v, max = 500) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const textFields = (record, fields) => fields.every(k => record[k] == null || typeof record[k] === 'string');
+const optionalList = (v, valid) => v == null || Array.isArray(v) && v.every(valid);
+const validConnection = v => object(v) && textFields(v, ['id', 'name', 'baseUrl', 'anthropicUrl', 'model'])
+  && (v.apiKey == null || typeof v.apiKey === 'string' || object(v.apiKey));
+const validAcp = c => object(c) && textFields(c, ['id', 'name', 'command', 'color']) && optionalList(c.args, a => typeof a === 'string');
+function parseSettings(bytes) {
+  let raw;
+  try { raw = JSON.parse(bytes); } catch { /* 不在报错中回显可能含有密钥的 JSON 片段 */ }
+  if (!object(raw) || ['paths', 'contextLimits'].some(k => raw[k] != null && !object(raw[k]))
+      || (raw.paths && Object.values(raw.paths).some(v => typeof v !== 'string'))
+      || (raw.gemini != null && !validConnection(raw.gemini))
+      || !optionalList(raw.providers, validConnection) || !optionalList(raw.customAcp, validAcp)) {
+    throw new SyntaxError(tr('设置文件格式不正确'));
+  }
+  return raw;
+}
 const parseMemoryOrganizer = (v) => {
   if (v == null || v === '') return null;
   if (typeof v !== 'object' || Array.isArray(v)) throw new Error(tr('全局记忆整理模型配置格式不对'));
@@ -51,16 +69,41 @@ export function acpLaunch(c) {
 export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain: s }), unprotect = (o) => o?.plain ?? '' } = {}) {
   const DEFAULTS = defaults(pathKeys);
   let data = structuredClone(DEFAULTS);
+  let settingsCorrupt = null, settingsReadError = null;
 
   const decodeKey = (v) => {
-    if (!v) return '';
-    if (typeof v === 'string') return v;
-    try { return unprotect(v) || ''; } catch { return ''; }
+    if (!v || typeof v === 'string') return { apiKey: v || '' };
+    try {
+      const apiKey = unprotect(v);
+      if (typeof apiKey === 'string' && (apiKey || v.plain === '')) return { apiKey };
+    } catch { /* 密文保留到用户主动更换密钥或地址 */ }
+    return { apiKey: '', keyCorrupt: true, rawKey: v };
   };
-  const encodeKey = (s) => (s ? protect(s) : '');
+  const encodeConnection = ({ apiKey, keyCorrupt, rawKey, ...fields }) => ({
+    ...fields, apiKey: keyCorrupt ? rawKey : apiKey ? protect(apiKey) : '',
+  });
+  function updatedKey(prev, input, sameOrigin) {
+    if (typeof input === 'string' || !sameOrigin) return { apiKey: str(input) };
+    return prev.keyCorrupt ? { apiKey: '', keyCorrupt: true, rawKey: prev.rawKey } : { apiKey: prev.apiKey || '' };
+  }
 
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  function load() {
+    let raw;
+    try {
+      ({ value: raw } = readVerified(file, parseSettings, issue => { settingsCorrupt = issue; }));
+    } catch (err) {
+      if (err.code === 'ENOENT') raw = {};
+      else if (err instanceof SyntaxError) {
+        if (fs.statSync(file, { throwIfNoEntry: false })) {
+          let stamp = Date.now();
+          while (fs.existsSync(file + '.corrupt.' + stamp)) stamp++;
+          const quarantine = file + '.corrupt.' + stamp;
+          fs.renameSync(file, quarantine);
+          settingsCorrupt = { source: 'reset', quarantine, reason: err.message };
+        } else settingsCorrupt = { source: 'invalid-backup', file: file + '.bak', reason: err.message };
+        raw = {};
+      } else throw err;
+    }
     data = {
       autoHandoffPct: validPct(raw.autoHandoffPct) ? raw.autoHandoffPct : 50,
       memoryOrganizer: (() => { try { return parseMemoryOrganizer(raw.memoryOrganizer); } catch { return null; } })(),
@@ -69,13 +112,25 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
       notify: raw.notify !== false,
       keepAwake: raw.keepAwake !== false,
       paths: { ...DEFAULTS.paths, ...(raw.paths || {}) },
-      gemini: { baseUrl: raw.gemini?.baseUrl || '', apiKey: decodeKey(raw.gemini?.apiKey) },
-      providers: (raw.providers || []).map(({ contextWindow, disabledImages, ...p }) => ({ ...p, apiKey: decodeKey(p.apiKey),
+      gemini: { baseUrl: raw.gemini?.baseUrl || '', ...decodeKey(raw.gemini?.apiKey) },
+      providers: (raw.providers || []).map(({ contextWindow, disabledImages, rawKey, keyCorrupt, ...p }) => ({ ...p, ...decodeKey(p.apiKey),
         ...(Array.isArray(disabledImages) && { disabledImages: [...new Set(disabledImages.filter(m => typeof m === 'string' && m))] }),
         ...(validWindow(contextWindow) ? { contextWindow } : {}) })),
       customAcp: Array.isArray(raw.customAcp) ? raw.customAcp : [],
     };
-  } catch { /* 第一次运行 */ }
+  }
+  function readSettings() {
+    try { load(); settingsReadError = null; }
+    catch (err) { settingsReadError = { code: err.code, message: err.message }; }
+  }
+  readSettings();
+
+  function beforeEdit() {
+    if (!settingsReadError) return false;
+    readSettings();
+    if (settingsReadError) throw new Error(tr('暂时无法读取设置：{0}', [settingsReadError.message]));
+    return true;
+  }
 
   function save() {
     const out = {
@@ -86,27 +141,31 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
       notify: data.notify,
       keepAwake: data.keepAwake,
       paths: data.paths,
-      gemini: { baseUrl: data.gemini.baseUrl, apiKey: encodeKey(data.gemini.apiKey) },
-      providers: data.providers.map((p) => ({ ...p, apiKey: encodeKey(p.apiKey) })),
+      gemini: encodeConnection(data.gemini),
+      providers: data.providers.map(encodeConnection),
       customAcp: data.customAcp,
     };
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(out, null, 2), 'utf8');
-    fs.renameSync(`${file}.tmp`, file);
+    atomicWrite(file, JSON.stringify(out, null, 2), parseSettings);
   }
 
-  const mask = (k) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');
+  const keyView = ({ apiKey, keyCorrupt }) => ({ hasKey: !!apiKey, keyHint: apiKey ? `${apiKey.slice(0, 4)}…${apiKey.slice(-4)}` : '',
+    ...(keyCorrupt && { keyCorrupt: true }) });
 
   return {
     dir: path.dirname(file), // 数据目录：引擎自己的配置（pi、Claude Code 的独立配置目录）放这里
     get: () => data,
+    get settingsCorrupt() { return settingsCorrupt; },
+    get settingsReadError() { return settingsReadError; },
     rememberContextLimit(key, tokens) {
       if (!key || !Number.isSafeInteger(tokens) || tokens <= 0) return;
+      beforeEdit();
       const previous = data.contextLimits;
       data.contextLimits = { ...previous, [key]: Math.min(previous[key] ?? Infinity, tokens) };
       try { save(); } catch (e) { data.contextLimits = previous; throw e; }
     },
     disableProviderImages(conn, model) {
+      beforeEdit();
       const index = data.providers.findIndex((p) => p.id === conn.id && connectionOrigin(p.baseUrl) === connectionOrigin(conn.baseUrl));
       const current = data.providers[index];
       const modelName = model || conn.model || '';
@@ -116,20 +175,28 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
       try { save(); } catch (e) { data.providers[index] = current; throw e; }
     },
     /** 给界面看的版本：不回传 key 本身 */
-    publicView: () => ({
-      autoHandoffPct: data.autoHandoffPct,
-      memoryOrganizer: data.memoryOrganizer ? { ...data.memoryOrganizer } : null,
-      contextLimits: { ...data.contextLimits },
-      customAcp: structuredClone(data.customAcp),
-      language: data.language,
-      notify: data.notify,
-      keepAwake: data.keepAwake,
-      paths: data.paths,
-      gemini: { baseUrl: data.gemini.baseUrl, hasKey: !!data.gemini.apiKey, keyHint: mask(data.gemini.apiKey) },
-      providers: data.providers.map((p) => ({ id: p.id, name: p.name, baseUrl: p.baseUrl, model: p.model, ...(validWindow(p.contextWindow) ? { contextWindow: p.contextWindow } : {}), anthropicUrl: p.anthropicUrl || '', claudeCode: !!p.claudeCode, hasKey: !!p.apiKey, keyHint: mask(p.apiKey) })),
-    }),
+    publicView() {
+      if (settingsReadError) readSettings();
+      return {
+        settingsCorrupt, settingsReadError,
+        autoHandoffPct: data.autoHandoffPct,
+        memoryOrganizer: data.memoryOrganizer ? { ...data.memoryOrganizer } : null,
+        contextLimits: { ...data.contextLimits },
+        customAcp: structuredClone(data.customAcp),
+        language: data.language,
+        notify: data.notify,
+        keepAwake: data.keepAwake,
+        paths: data.paths,
+        gemini: { baseUrl: data.gemini.baseUrl, ...keyView(data.gemini) },
+        providers: data.providers.map((p) => ({ id: p.id, name: p.name, baseUrl: p.baseUrl, model: p.model, ...(validWindow(p.contextWindow) ? { contextWindow: p.contextWindow } : {}), anthropicUrl: p.anthropicUrl || '', claudeCode: !!p.claudeCode, ...keyView(p) })),
+      };
+    },
     /** 局部更新。apiKey 传 undefined 表示不变，传 '' 表示清空。 */
     update(patch) {
+      // 在临时默认值上编辑的整张连接表，不能覆盖刚读回的真实连接和密钥。
+      if (beforeEdit() && ('gemini' in patch || 'providers' in patch || 'customAcp' in patch)) {
+        throw Object.assign(new Error(tr('已重新读取设置，请核对连接后再保存。')), { status: 409 });
+      }
       const previous = data;
       data = structuredClone(data);
       try {
@@ -151,12 +218,9 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
           }
         }
         if (patch.gemini) {
-          if ('baseUrl' in patch.gemini) {
-            const baseUrl = str(patch.gemini.baseUrl);
-            if (connectionOrigin(baseUrl, GEMINI_BASE_URL) !== connectionOrigin(data.gemini.baseUrl, GEMINI_BASE_URL)) data.gemini.apiKey = '';
-            data.gemini.baseUrl = baseUrl;
-          }
-          if (typeof patch.gemini.apiKey === 'string') data.gemini.apiKey = str(patch.gemini.apiKey);
+          const baseUrl = 'baseUrl' in patch.gemini ? str(patch.gemini.baseUrl) : data.gemini.baseUrl;
+          const sameOrigin = connectionOrigin(baseUrl, GEMINI_BASE_URL) === connectionOrigin(data.gemini.baseUrl, GEMINI_BASE_URL);
+          data.gemini = { baseUrl, ...updatedKey(data.gemini, patch.gemini.apiKey, sameOrigin) };
         }
         if (Array.isArray(patch.providers)) {
           const old = new Map(data.providers.map((p) => [p.id, p]));
@@ -183,7 +247,7 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
               model: str(p.model, 100),
               ...(anthropicUrl ? { anthropicUrl } : {}),
               ...(claudeCode ? { claudeCode } : {}),
-              apiKey: typeof p.apiKey === 'string' ? str(p.apiKey) : (sameOrigins && prev.apiKey) || '',
+              ...updatedKey(prev, p.apiKey, sameOrigins),
             };
           });
         }

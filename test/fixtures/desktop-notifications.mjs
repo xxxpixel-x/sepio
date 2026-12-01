@@ -17,6 +17,9 @@ export async function desktopNotifications(t) {
       });
     }
     setAppDetails() {}
+    isVisible() { return !this.hidden; }
+    isDestroyed() { return false; }
+    hide() { this.hidden = true; }
     flashFrame() {}
     isFocused() { return this.focused; }
     loadURL(url) { this.url = url; loaded.resolve(url); }
@@ -28,7 +31,9 @@ export async function desktopNotifications(t) {
   }
   Object.assign(app, { isPackaged: true, getPath: () => root, getLocale: () => 'zh-CN', whenReady: async () => {},
     requestSingleInstanceLock: () => true, setAppUserModelId() {}, quit() {} });
-  const electron = { app, BrowserWindow: Window, ipcMain: Object.assign(ipc, { handle() {} }), Notification,
+  class Tray extends EventEmitter { setToolTip() {} setContextMenu() {} destroy() {} }
+  const electron = { app, BrowserWindow: Window, ipcMain: Object.assign(ipc, { handle() {} }), Notification, Tray,
+    nativeImage: { createFromPath: () => ({ resize() {} }) },
     nativeTheme: {}, Menu: { buildFromTemplate: () => [], setApplicationMenu() {} },
     safeStorage: { isEncryptionAvailable: () => false }, net: { fetch: globalThis.fetch },
     powerSaveBlocker: { start: () => 1, stop() {} }, dialog: { showErrorBox: (_title, body) => loaded.reject(new Error(body)) } };
@@ -41,9 +46,9 @@ export async function desktopNotifications(t) {
   process.argv.push('--mock');
   try { require(main); }
   finally { process.argv.pop(); mock.mock.restore(); }
-  t.after(() => { app.emit('before-quit'); delete require.cache[main]; });
+  t.after(() => { app.emit('will-quit'); delete require.cache[main]; });
   const url = await loaded.promise;
   const event = { sender: win.webContents };
   ipc.emit('get-api-token', event);
-  return { server: { url, token: event.returnValue }, shown, win };
+  return { server: { url, token: event.returnValue }, shown, win, app, dialog: electron.dialog };
 }

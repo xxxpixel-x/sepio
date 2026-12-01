@@ -128,8 +128,11 @@ export function restoreSnapshot(file, bytes, source, reason, report) {
 export function readVerified(file, parse, report) {
   try { return { value: parse(fs.readFileSync(file, 'utf8')), restored: false }; }
   catch (err) {
-    if (err.unsupportedSchema || !fs.existsSync(file + '.bak')) throw err;
-    const bytes = fs.readFileSync(file + '.bak');
+    // A busy or unreadable primary says nothing about its contents.
+    if (err.unsupportedSchema || (err.code && err.code !== 'ENOENT')) throw err;
+    let bytes;
+    try { bytes = fs.readFileSync(file + '.bak'); }
+    catch (backupError) { throw backupError.code === 'ENOENT' ? err : backupError; }
     const value = parse(bytes.toString('utf8')); // verify before touching the primary
     restoreSnapshot(file, bytes, 'backup', err.message, report);
     return { value, restored: true };

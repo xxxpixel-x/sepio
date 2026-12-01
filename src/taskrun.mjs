@@ -13,6 +13,7 @@
 //   澄清结束后用 host.track 接着规划；等回答期间，输入框发来的消息先排队
 import { t as tr } from './i18n.mjs';
 import { resolveTurnAccess } from './access.mjs';
+import { SPACE_LAYOUT } from './space-layout.mjs';
 import { EventEmitter, once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -96,7 +97,7 @@ export async function preflight(host) {
 }
 
 /** 任务的临时副本目录。 */
-export const runDir = (host, runId) => directChild(directChild(host.dir, 'runs'), runId);
+export const runDir = (host, runId) => directChild(directChild(host.dir, SPACE_LAYOUT.runs), runId);
 
 /** 删除一次任务的副本和临时分支（不需要 TaskRun 实例，删除空间时也用它）。 */
 export async function cleanupRunFiles(data, dir, { keepIntegration = true } = {}) {
@@ -813,11 +814,13 @@ export class TaskRun extends EventEmitter {
         }
         attempt.startHead = task.git.head;
         cwd = path.join(task.git.path, g.sub);
-        if (api) ws = new Workspace(cwd, path.join(this.dir, `${task.id}-scratch-history.json`));
+        if (api) ws = new Workspace(cwd, path.join(this.dir, `${task.id}-scratch-${SPACE_LAYOUT.history}`));
       } else {
         cwd = this.host.workspacePath;
-        const outside = this.host.ws.begin();
-        if (outside.length) this.host.emit({ type: 'files_changed', changes: outside });
+        try {
+          const outside = this.host.ws.begin();
+          if (outside.length) this.host.emit({ type: 'files_changed', changes: outside });
+        } catch (err) { this.host.reportStorageError?.('history', err); }
         if (api) ws = this.host.ws;
       }
 
@@ -858,10 +861,9 @@ export class TaskRun extends EventEmitter {
         task.git.reviewBase = await G.mergeBase(task.git.path, d.git.intBranch, task.git.head);
         task.changes = await G.changedFiles(task.git.path, task.git.reviewBase, task.git.head);
       } else if (d.mode === 'direct') {
-        const ch = this.host.ws.commit(member.name, attempt.id, { access: workerAccess, writeTrace,
-          onExternal: changes => this.host.emit({ type: 'files_changed', changes }) });
-        attempt.changeIds = ch.map((c) => c.id);
-        if (ch.length) {
+        const recordChanges = ch => {
+          attempt.changeIds = ch.map((c) => c.id);
+          if (!ch.length) return;
           this.host.emit({ type: 'files_changed', changes: ch });
           const known = new Map((task.changes || []).map((c) => [c.path, c]));
           for (const c of ch) {
@@ -870,9 +872,12 @@ export class TaskRun extends EventEmitter {
           }
           task.changes = [...known.values()];
           task.undone = false;
-        }
+        };
+        recordChanges(this.host.ws.commit(member.name, attempt.id, { access: workerAccess, writeTrace, onRecovered: recordChanges,
+          onExternal: changes => this.host.emit({ type: 'files_changed', changes }) }));
       }
     } catch (e) {
+      if (d.mode === 'direct') this.host.reportStorageError?.('history', e);
       attempt.error = tr('{0}记录改动失败：{1}', [attempt.error ? `${attempt.error}；` : '', e.message]);
     }
 

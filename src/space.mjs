@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Workspace } from './workspace.mjs';
+import { SPACE_LAYOUT, isSpaceInternal } from './space-layout.mjs';
 import { assertSpaceId, KINDS, spaceDirectory, storedKind } from './store.mjs';
 import { containsPath, directChild, physicalPath } from './paths.mjs';
 import { attachmentText, visible } from './prompts.mjs';
@@ -33,6 +34,8 @@ import { sessionFill, effectiveHandoffPct, reachedHandoff, validHandoffPct } fro
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const clampInt = (v, lo, hi, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+const SAVE_RETRY_MS = [2000, 5000, 15000, 30000];
+const seqOf = n => Number.isSafeInteger(n) && n > 0 ? n : 0;
 export { KINDS, storedKind };
 /** 比较两个文件夹是不是同一个（Windows / macOS 不分大小写）。 */
 export const folderKey = (p) => {
@@ -96,11 +99,16 @@ export class Space extends EventEmitter {
       for (const msg of data.messages) msg.roundId ??= data.runs[0].id;
       if (data.closed && data.runs.length === 1) { data.runs[0].closed = true; delete data.closed; }
     }
-    this.numberMessages(); // 旧空间：按顺序补上消息编号
-    this.ws = new Workspace(this.workspacePath, path.join(this.dir, 'history.json'));
-    this.attachments = new Attachments(this.dir, (a) => this.checkAttachment(a));
+    this.saveError = null;
+    this.saveGen = 0;
+    this.saveRetry = null;
+    this.retryStep = 0;
     this.memoryHost = this.createMemoryHost();
     this.memoryService = createMemoryService(this.memoryHost);
+    this.reconcileCursors();
+    this.numberMessages(); // 高水位确定后，才为旧空间补号
+    this.ws = new Workspace(this.workspacePath, path.join(this.dir, SPACE_LAYOUT.history));
+    this.attachments = new Attachments(this.dir, (a) => this.checkAttachment(a));
     this.chatHost = this.createChatHost();
     this.chat = new Chat(this.chatHost);
     this.importHost = this.createImportHost();
@@ -146,6 +154,7 @@ export class Space extends EventEmitter {
     const space = this;
     return {
       ...this.contextHost(),
+      reportStorageError: (source, err) => space.reportStorageError(source, err),
       recordApprovedTask: (task) => space.memoryService.recordApproved([space.memoryTask(task)]),
       recordPlanDecisions: (run) => space.memoryService.recordPlan(run),
       recordRoundSummary: (run) => space.memoryService.recordRoundSummary(run),
@@ -274,6 +283,7 @@ export class Space extends EventEmitter {
     const space = this;
     return {
       ...this.contextHost(),
+      reportStorageError: (source, err) => space.reportStorageError(source, err),
       get recap() { return space.data.recap; },
       rollover: (seq) => space.rollover(seq),
       handoffPct: (member) => effectiveHandoffPct(member, space.getAutoHandoffPct()),
@@ -381,6 +391,7 @@ export class Space extends EventEmitter {
   createMemoryHost() {
     const space = this;
     return {
+      reportStorageError: (source, err) => space.reportStorageError(source, err),
       get dir() { return space.dir; },
       get clock() { return Space.clock; },
       get memoryAuto() { return Space.memoryAuto; },
@@ -450,7 +461,7 @@ export class Space extends EventEmitter {
         workspace.managedSpaceId = path.basename(path.dirname(authorizedPath));
       }
     } else {
-      workspace = { type: 'managed', path: physicalPath(directChild(spaceDirectory(deps.store.dir, id), 'files')) };
+      workspace = { type: 'managed', path: physicalPath(directChild(spaceDirectory(deps.store.dir, id), SPACE_LAYOUT.files)) };
     }
     const title = str(input.title, 60) || (kind === 'task' ? objective.split('\n')[0].replace(/^#+\s*/, '').slice(0, 60) : '') || tr('新的空间');
     const now = Date.now();
@@ -508,6 +519,7 @@ export class Space extends EventEmitter {
     const views = this.isTask ? this.rounds.list() : [];
     return {
       ...rest,
+      saveError: this.saveError,
       ...(this.isTask && { runs: views, archived: this.archived, taskSettings: this.rounds.settings,
         threads: (this.data.threads || []).map(t => this.threads.view(t)), defaultThreadMemberIds: this.threads.defaults() }),
       run: views.at(-1) || null,
@@ -526,6 +538,7 @@ export class Space extends EventEmitter {
     const memoryAskCount = this.memoryAskCount;
     return {
       id: d.id, kind: d.kind, title: d.title, updatedAt: d.updatedAt,
+      saveError: !!this.saveError,
       running: !this.archived && (this.running || this.proposalControllers.size > 0 || (!!r && !r.closed && ['planning', 'executing', 'summarizing'].includes(r.status) && !r.paused && !r.hold) || !!this.run?.thinking),
       waiting: this.approvals.size > 0,
       needsYou: !this.archived && (this.approvals.size > 0 || runNeedsUser(r, d.messages) || memoryAskCount > 0),
@@ -1005,9 +1018,9 @@ export class Space extends EventEmitter {
    */
   shutdown() {
     if (this.closing) return;
-    this.save();
-    this.store.flushSync(this.id);
+    this.flushSync();
     this.closing = true;
+    this.clearSaveRetry();
     this.chat.shutdown();
     this.threads.shutdown();
     this.stopProposals();
@@ -1017,16 +1030,31 @@ export class Space extends EventEmitter {
     for (const c of this.handoffControllers) c.abort();
   }
 
+  reconcileCursors() {
+    const d = this.data;
+    const maxMsgSeq = d.messages.reduce((max, m) => Math.max(max, seqOf(m.seq)), 0);
+    const upto = seqOf(d.recap.uptoSeq), target = seqOf(d.recapTargetSeq), compacted = seqOf(d.lastCompactedSeq);
+    // 先保留所有已经用过的编号，再把读取位置收回到实际恢复的消息。
+    d.nextSeq = Math.max(seqOf(d.nextSeq), 1 + Math.max(maxMsgSeq, this.memory.messageHighWater(), upto, target, compacted));
+    d.recap.uptoSeq = Math.min(upto, maxMsgSeq);
+    d.recapTargetSeq = Math.min(target, maxMsgSeq);
+    d.lastCompactedSeq = Math.min(compacted, maxMsgSeq);
+    const seenStates = [...Object.values(d.memberState), ...Object.values(d.pendingConfigHandoffs).map(snapshot => snapshot.oldState)];
+    for (const state of seenStates) {
+      if (state?.seen > d.messages.length) state.seen = d.messages.length;
+    }
+  }
+
   /**
    * 消息编号 seq：空间内递增、不复用（删掉的消息的编号也不再用）。在这里统一补，聊天、任务、导入都不用管。
    * 只有一条消息时只补这一条；不给时把所有还没编号的按顺序补上（打开旧空间、导入直接改了消息列表时）。
    */
   numberMessages(msg) {
     const d = this.data;
-    if (!Number.isInteger(d.nextSeq)) d.nextSeq = d.messages.reduce((n, m) => (Number.isInteger(m.seq) ? Math.max(n, m.seq + 1) : n), 1);
     for (const m of msg ? [msg] : d.messages) {
       m.id ??= randomUUID();
-      if (!Number.isInteger(m.seq)) m.seq = d.nextSeq++;
+      if (!seqOf(m.seq)) m.seq = d.nextSeq++;
+      else if (m.seq >= d.nextSeq) d.nextSeq = m.seq + 1;
       if (this.isTask && !m.roundId && d.runs.length) m.roundId = d.runs.at(-1).id;
     }
   }
@@ -1051,10 +1079,11 @@ export class Space extends EventEmitter {
   }
 
   emitEvent(ev) {
+    if (this.deleted || this.closing) return;
     if ((ev.type === 'message' || ev.type === 'message_done') && ev.message) this.numberMessages(ev.message);
     else if (ev.type === 'snapshot') this.numberMessages();
     this.memoryService.archiveEvent(ev); // 同步订阅者收到事件时已经可以读取原话
-    if (this.deleted || this.closing) return;
+    if (ev.type === 'snapshot' && ev.space) ev.space.saveError = this.saveError;
     this.emit('event', ev);
     if (this.pendingRoleSync && (ev.type === 'round_end' || (ev.type === 'thread' && ev.event.type === 'state' && !this.running) || (ev.type === 'run' && this.isTask && !this.run?.active))) {
       const { roleLibrary, lang } = this.pendingRoleSync;
@@ -1066,18 +1095,68 @@ export class Space extends EventEmitter {
     this.memoryService.onEvent(ev);
   }
 
+  clearSaveRetry() {
+    if (this.saveRetry) this.saveRetry.clock.clearTimeout(this.saveRetry.timer);
+    this.saveRetry = null;
+    this.retryStep = 0;
+  }
+
+  retrySaveLater() {
+    if (this.saveRetry || this.deleted || this.deleting || this.closing) return;
+    const clock = Space.clock, delay = SAVE_RETRY_MS[this.retryStep];
+    const timer = clock.setTimeout(() => {
+      if (timer !== this.saveRetry?.timer) return;
+      this.saveRetry = null;
+      this.save();
+    }, delay);
+    timer?.unref?.();
+    this.saveRetry = { clock, timer };
+    this.retryStep = Math.min(this.retryStep + 1, SAVE_RETRY_MS.length - 1);
+  }
+
+  reportStorageError(source, err) {
+    if (this.deleted || this.deleting || this.closing) return;
+    this.saveGen++;
+    this.saveError = { source, message: err?.message || String(err), at: Space.clock.now() };
+    console.error(tr('保存失败：'), this.saveError.message);
+    this.retrySaveLater();
+    this.emitEvent({ type: 'storage_error', error: this.saveError });
+  }
+
+  saved(gen) {
+    if (gen !== this.saveGen || this.deleted || this.deleting || this.closing) return;
+    this.clearSaveRetry();
+    if (this.saveError) {
+      this.saveError = null;
+      this.emitEvent({ type: 'storage_error', error: null });
+    }
+  }
+
   save({ async = false } = {}) {
     if (this.deleted || this.deleting || this.closing) return;
-    this.numberMessages();
-    this.data.updatedAt = Date.now();
-    const failed = e => console.error(tr('保存失败：'), e.message);
     try {
-      if (async) return this.store.saveAsync(this.data).catch(failed);
+      this.numberMessages();
+      // 回填历史的消息引用要进入本次快照。即使其中一份文件仍然写不了，也要尽力保存其余数据。
+      let complete = true;
+      try { this.ws.flushHistory(); }
+      catch (err) { this.reportStorageError('history', err); complete = false; }
+      if (!this.memoryService.retryWrites(this.data.runs)) complete = false;
+      const gen = ++this.saveGen;
+      this.data.updatedAt = Date.now();
+      if (async) return this.store.saveAsync(this.data).then(() => { if (complete) this.saved(gen); })
+        .catch(err => { if (gen === this.saveGen) this.reportStorageError('space', err); });
       this.store.save(this.data);
-    } catch (e) { failed(e); }
+      if (complete) this.saved(gen);
+    } catch (err) { this.reportStorageError('space', err); }
   }
 
   saveAsync() { return this.save({ async: true }); }
+
+  flushSync() {
+    this.save();
+    try { this.store.flushSync(this.id); }
+    catch (err) { this.reportStorageError('space', err); }
+  }
 
   track(operation) {
     const promise = Promise.resolve(operation);
@@ -1094,6 +1173,7 @@ export class Space extends EventEmitter {
 
   async removeData() {
     this.deleting = true;
+    this.clearSaveRetry();
     try {
       this.stop();
       this.threads.shutdown();
@@ -1114,6 +1194,7 @@ export class Space extends EventEmitter {
       this.removeAllListeners();
     } finally {
       this.deleting = false;
+      if (!this.deleted && this.saveError) this.retrySaveLater();
     }
   }
 
@@ -1164,7 +1245,7 @@ export class Space extends EventEmitter {
  */
 export async function removeSpaceFiles(data, dir, { keepFiles = false, inUse = () => false } = {}) {
   if (path.relative(spaceDirectory(path.dirname(dir), data.id), dir) !== '') throw new Error(tr('目录超出了空间的数据范围'));
-  const runs = directChild(dir, 'runs');
+  const runs = directChild(dir, SPACE_LAYOUT.runs);
   // Validate the entire record before the first removal or git cleanup.
   const runDirs = (data.runs ?? []).map(r => {
     assertSpaceId(r?.id);
@@ -1185,10 +1266,8 @@ export async function removeSpaceFiles(data, dir, { keepFiles = false, inUse = (
     await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     return;
   }
-  const internal = new Set(['messages.jsonl', 'messages.jsonl.bak', 'history.json', 'history.json.bak', 'history.jsonl',
-    'history.jsonl.bak', 'history-blobs', 'attachments', 'memory', 'runs']);
   for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
-    if (!internal.has(name) && !name.endsWith('.tmp') && !name.includes('.corrupt.')) continue;
+    if (!isSpaceInternal(name) || (keepFiles && name === SPACE_LAYOUT.files)) continue;
     const child = path.join(dir, name);
     if (!inUse(child)) await fs.promises.rm(child, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
