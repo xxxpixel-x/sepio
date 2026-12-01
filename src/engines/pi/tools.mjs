@@ -2,6 +2,7 @@ import path from 'node:path';
 import { t as tr } from '../../i18n.mjs';
 import { containsPath, insideDir, physicalPath } from '../../paths.mjs';
 import { editActivity, AbortedError, brief, isFile, relPath } from '../proc.mjs';
+import { approvalNote, mcpApproval, refusal } from '../tool-approval.mjs';
 
 export { insideDir };
 
@@ -66,9 +67,8 @@ export function activityOf({ toolName, args }, cwd) {
   }
 }
 
-async function approvalFor(command, onApproval, signal) {
+async function approvalFor(request, onApproval, signal) {
   if (signal?.aborted) throw new AbortedError();
-  const request = { command, canAlways: false };
   if (!signal) return onApproval(request);
   let stop;
   const stopped = new Promise((_, reject) => { stop = () => reject(new AbortedError()); });
@@ -86,7 +86,8 @@ export function permissionExtension({ access, cwd, tools, onApproval, signal, pa
     api.on('tool_call', async ({ toolName, toolCallId, input }) => {
       const isMcp = toolName.startsWith('mcp__');
       // SDK 会转义、截短工具名，namespace 的别名才是挂载时的原始服务名。
-      const server = isMcp && api.getAllTools().find(tool => tool.name === toolName)?.namespace?.aliases?.[0];
+      const namespace = isMcp && api.getAllTools().find(tool => tool.name === toolName)?.namespace;
+      const server = namespace?.aliases?.[0];
       if (isMcp ? !server || !Object.hasOwn(mcp, server) : !tools.includes(toolName)) {
         return { block: true, reason: tr('超出了当前权限。') };
       }
@@ -108,20 +109,21 @@ export function permissionExtension({ access, cwd, tools, onApproval, signal, pa
           return { block: true, reason: tr('只能访问共享文件夹里的文件') };
         }
       } else if (access === 'run' && unconfined) {
-        const command = isMcp ? `${toolName} ${JSON.stringify(input)}` : input.command;
-        const { allow, note } = await approvalFor(command, onApproval, signal) || {};
+        const prefix = namespace?.name + '__';
+        const request = isMcp ? mcpApproval(server, toolName.startsWith(prefix) ? toolName.slice(prefix.length) : toolName, input)
+          : { command: input.command, canAlways: false };
+        const { allow, note } = await approvalFor(request, onApproval, signal) || {};
         if (allow !== true || signal?.aborted) {
-          const reason = note ? tr('，理由：{0}', [note]) : '';
-          return { block: true, reason: tr('「我」没有同意运行这条命令{0}。按这个调整做法，不要换一种写法绕过。', [reason]) };
+          return { block: true, reason: refusal(request.kind, note) };
         }
-        if (note) notes.set(toolCallId, note);
+        if (note) notes.set(toolCallId, approvalNote(request.kind, note));
       }
     });
     api.on('tool_result', ({ toolCallId, content }) => {
       const note = notes.get(toolCallId);
       if (!note) return;
       notes.delete(toolCallId);
-      return { content: [...content, { type: 'text', text: tr('「我」同意了刚才那条命令，并补充：{0}', [note]) }] };
+      return { content: [...content, { type: 'text', text: note }] };
     });
   };
 }

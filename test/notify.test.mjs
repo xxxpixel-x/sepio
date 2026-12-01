@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from '../src/app-server.mjs';
-import { apiRequest, testInChinese as test, tempDir, until } from './helpers.mjs';
+import { apiRequest, isMemoryCall, MEMORY_IDLE, testInChinese as test, tempDir, until } from './helpers.mjs';
 
 async function boot(t) {
   const notes = [];
@@ -18,7 +18,7 @@ async function boot(t) {
     return { status: r.status, body: await r.json() };
   };
   const read = async (p) => (await api(p)).body;
-  return { notes, awake, api, read };
+  return { notes, awake, api, read, registry: server.registry };
 }
 
 test('chat rounds: notify when the round ends, keep awake while running, not when you stop it', { timeout: 30000 }, async (t) => {
@@ -64,6 +64,28 @@ test('approvals and task plans waiting for you send a notification', { timeout: 
   await until(() => read(`/api/spaces/${task.id}`), (s) => s.run?.status === 'plan_review');
   const plan = await until(() => notes.filter((n) => n.spaceId === task.id), (n) => n.length >= 1);
   assert.deepEqual(plan, [{ spaceId: task.id, title: '写方案', body: '任务计划等你确认' }]);
+});
+
+test('MCP approvals over HTTP notify the user even for an allowed program with the same name', async t => {
+  const { notes, api, read, registry } = await boot(t);
+  t.mock.method(registry, 'runTurn', async (_engine, opts) => {
+    if (isMemoryCall(opts)) return MEMORY_IDLE;
+    const d = await opts.onApproval({ kind: 'mcp', command: 'git · echo · {}', canAlways: false });
+    return { text: d.note };
+  });
+  const members = [{ engine: 'claude-code', name: 'Alice' }];
+  const sp = (await api('/api/spaces', { title: '工具', members, access: 'run', maxTurns: 1 })).body;
+  const route = '/api/spaces/' + sp.id;
+  await api(route, { allowedPrograms: ['git'] }, 'PATCH');
+  await api(route + '/messages', { text: '调用工具' });
+  await until(() => notes, list => list.length > 0);
+  assert.equal(notes[0].body, 'Alice 想调用 MCP 工具，等你确认');
+  const card = (await read(route)).messages.find(m => m.approvals).approvals[0];
+  assert.deepEqual([card.kind, card.canAlways, card.status], ['mcp', false, 'pending']);
+  assert.equal((await api(route + '/approvals/' + card.id, { decision: 'deny', note: '先等等' })).status, 200);
+  const done = await until(() => read(route), s => !s.running);
+  assert.deepEqual(done.allowedPrograms, ['git']);
+  assert.equal(done.messages.find(m => m.approvals).approvals[0].status, 'denied');
 });
 
 test('the coordinator asking before planning sends a notification; answering by default moves on to the plan', { timeout: 30000 }, async (t) => {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { t as tr, getLanguage } from './i18n.mjs';
+import { ACCESS_RANK } from './access.mjs';
 import { atomicWrite, readJsonFile, safeId, webUrl } from './library-store.mjs';
 import { dirs, hasSkill, parseSkillInfo, pluginDirs, skillInfo, scanLocalMcp } from './extension-scan.mjs';
 import { githubFiles, githubLocation, marketplace } from './extension-market.mjs';
@@ -235,16 +236,22 @@ export function createExtensionsManager({
   }
   function checkPermissionConflicts({ access, members = [] }) {
     const conflicts = [];
-    if (['read','edit'].includes(access) && members.some(m => m.mcp?.length)) {
+    let requiredAccess = 'run';
+    if (members.some(m => m.mcp?.length)) {
       const known = allMcp();
       members.forEach((m, memberIndex) => {
+        const needed = m.engine === 'codex' ? 'full' : 'run';
         for (const mcpId of new Set(m.mcp || [])) {
           const s = known.get(mcpId) || market.find('mcp',mcpId);
-          if (s?.mode === 'mutating') conflicts.push({ memberIndex, memberId: m.id || '', memberName: m.name, mcpId, mcpName: s.name, mode: s.mode });
+          if (s?.mode !== 'mutating') continue;
+          if (needed === 'full') requiredAccess = 'full';
+          if (ACCESS_RANK[access] < ACCESS_RANK[needed]) conflicts.push({
+            memberIndex, memberId: m.id || '', memberName: m.name, mcpId, mcpName: s.name, mode: s.mode, requiredAccess: needed,
+          });
         }
       });
     }
-    return { hasConflict: !!conflicts.length, access, requiredAccess: 'run', conflicts };
+    return { hasConflict: !!conflicts.length, access, requiredAccess, conflicts };
   }
   function resolveForMember(member, { access = 'edit' } = {}) {
     const skills = member.skills?.length ? listSkills().filter(s => s.enabled && member.skills.includes(s.id)).map(s => s.dir) : [];

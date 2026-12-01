@@ -193,6 +193,20 @@ for (const access of ['read', 'edit', 'run', 'full']) {
   });
 }
 
+test('run refuses file edits outside the shared folder, including directory links', async (t) => {
+  const root = tempDir(t), cwd = path.join(root, 'shared'), outside = path.join(root, 'outside');
+  fs.mkdirSync(cwd); fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(cwd, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  for (const target of [path.join(outside, 'note.md'), '../outside/note.md', 'link/note.md']) {
+    const reply = await turn(config('--announce-first', '--request-edit', target), { cwd, access: 'run' });
+    assert.match(reply.text, /edit opt-reject_once/);
+    assert.equal(fs.existsSync(path.join(outside, 'note.md')), false);
+  }
+  const mixed = await turn(config('--request-edit', 'inside.md', '--edit-location', '../outside/note.md'), { cwd, access: 'run' });
+  assert.match(mixed.text, /edit opt-reject_once/);
+  assert.equal(fs.existsSync(path.join(cwd, 'inside.md')), false);
+});
+
 test('permission classification, cancellation without a reject option, and idle hold', async (t) => {
   for (const kind of ['delete', 'move', 'patch', 'file_write', 'fs_write']) assert.equal(classifyPermission({ toolCall: { kind } }).action, 'edit');
   for (const kind of ['bash', 'shell', 'terminal', 'powershell']) assert.equal(classifyPermission({ toolCall: { name: kind } }).action, 'command');

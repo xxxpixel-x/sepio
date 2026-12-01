@@ -269,19 +269,58 @@ test('MCP 工具的暴露、执行和逐条审批', async (t) => {
     assert.match(contents(actual[0]), new RegExp('echo: ' + readArgs.text));
     executed.push(readArgs.text);
     if (canWrite) executed.push(writeArgs.text);
-    assert.deepEqual(asked, access === 'run' ? [{ command: writer + ' ' + JSON.stringify(writeArgs), canAlways: false }] : []);
+    assert.deepEqual(asked, access === 'run' ? [{ kind: 'mcp', command: 'writer · echo · ' + JSON.stringify(writeArgs), canAlways: false }] : []);
   }
   const long = { text: 'x'.repeat(250) };
   let denied;
   await turn([call(tool, long), (ctx) => { denied = results(ctx).at(-1); return reply('done'); }], {
-    access: 'run', mcp, onApproval: ({ command }) => {
-      assert.equal(command, tool + ' ' + JSON.stringify(long));
+    access: 'run', mcp, onApproval: (request) => {
+      assert.deepEqual(request, { kind: 'mcp', command: 'mock · echo · ' + JSON.stringify(long), canAlways: false });
       return { allow: false, note: '稍后调用' };
     },
   });
   assert.ok(denied.isError);
   assert.match(contents(denied), /稍后调用/);
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').map((s) => JSON.parse(s).text), executed);
+});
+
+test('聊天中已放行同名程序仍会逐次询问 Pi 的 MCP 调用，审批卡只保存参数摘要', { timeout: 30000 }, async t => {
+  const { root, faux } = setup(t);
+  const dataDir = path.join(root, 'data'), log = path.join(root, 'calls.jsonl');
+  const manager = createExtensionsManager(libraryFixture(t));
+  manager.installMcp({ id: 'git', mode: 'mutating', command: process.execPath, args: [fixture('mcp-server'), log] });
+  const settings = createSettings(path.join(dataDir, 'settings.json'));
+  settings.update({ providers: [{ id: 'local', name: 'Fixture', baseUrl: 'http://localhost', model: 'm1' }] });
+  const registry = createRegistry(settings, { extensions: manager });
+  const run = registry.runTurn;
+  t.mock.method(registry, 'runTurn', (id, opts) => isMemoryCall(opts) ? MEMORY_IDLE : run(id, { ...opts, provider: faux.provider }));
+  const space = Space.create({ title: '测试', members: [{ engine: 'pi', name: '小林', mcp: ['git'] }], access: 'run', maxTurns: 1 },
+    { registry, dataDir, store: new Store(path.join(dataDir, 'spaces')) });
+  t.after(() => settleSpace(space));
+  space.update({ allowedPrograms: ['git'] });
+  const large = { text: 'x'.repeat(2000) + 'END' };
+  let actual;
+  faux.setResponses([call('mcp__git__echo', { text: 'first' }), call('mcp__git__echo', large),
+    ctx => { actual = results(ctx); return reply('完成'); }]);
+  space.userMessage('@小林 调用工具');
+  const pending = () => [...space.approvals.values()][0]?.ap;
+  const first = await until(pending, Boolean);
+  assert.equal(first.command, 'git · echo · {"text":"first"}');
+  assert.deepEqual([first.kind, first.canAlways, first.programs], ['mcp', false, []]);
+  assert.equal(fs.existsSync(log), false);
+  space.decideApproval(first.id, 'deny', '先等等');
+  const second = await until(pending, ap => ap && ap.id !== first.id);
+  assert.equal(fs.existsSync(log), false);
+  assert.deepEqual([second.kind, second.canAlways], ['mcp', false]);
+  assert.match(second.command, /^git · echo · .*…$/);
+  assert.ok(second.command.length < 1000);
+  space.decideApproval(second.id, 'always', '保留原文');
+  await until(() => space.running, running => !running);
+  assert.deepEqual([first.status, second.status], ['denied', 'allowed']);
+  assert.deepEqual(space.data.allowedPrograms, ['git']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(log, 'utf8')), large);
+  assert.match(contents(actual[0]), /没有同意这次 MCP 工具调用.*先等等/);
+  assert.match(contents(actual[1]), /同意了这次 MCP 工具调用.*保留原文/);
 });
 
 test('只累计本轮用量，续聊带上旧消息，未知会话可回退', async (t) => {

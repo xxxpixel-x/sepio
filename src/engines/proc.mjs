@@ -27,11 +27,11 @@ export function findOnPath(names) {
 }
 
 /** 运行一个短命令并拿到输出（用于 --version、登录状态等探测）。永不抛错。 */
-export function capture(cmd, args, { timeout = 20000, env, cwd, input } = {}) {
+export function capture(cmd, args, { timeout = 20000, env, cwd, input, signal } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawnSmart(cmd, args, { env, cwd });
+      child = spawnSmart(cmd, args, { env, cwd, signal });
     } catch (e) {
       return resolve({ ok: false, code: -1, stdout: '', stderr: e.message });
     }

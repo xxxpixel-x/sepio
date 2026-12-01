@@ -3,6 +3,7 @@ import path from 'node:path';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import { t as tr } from '../i18n.mjs';
+import { insideDir } from '../paths.mjs';
 import { editActivity, AbortedError, brief, findOnPath, isFile, isWin, nodeRunner, relPath, resolveNodeShim, runJsonl } from './proc.mjs';
 import { usageOf } from './usage-fields.mjs';
 
@@ -319,7 +320,13 @@ export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(),
     permissions.add(id);
     const toolCall = { ...tools.get(id), ...params.toolCall };
     const { action, command, filePath } = classifyPermission({ toolCall }, cwd);
-    let decision = { allow: access === 'full' || action === 'read' || (access === 'run' && action === 'edit') };
+    let decision = { allow: access === 'full' || action === 'read' };
+    if (access === 'run' && action === 'edit') {
+      const locations = toolCall.locations ?? [];
+      const inside = p => p == null || (typeof p === 'string' && insideDir(p, cwd));
+      decision.allow = inside(filePath) && inside(toolCall.rawInput?.file_path)
+        && Array.isArray(locations) && locations.every(loc => inside(loc?.path));
+    }
     if ((access === 'edit' && action === 'edit') || (access === 'run' && action === 'command')) {
       decision = onApproval ? await ctl.hold(onApproval({ command, kind: action, ...(filePath ? { path: filePath } : {}) })) : { allow: true };
     }

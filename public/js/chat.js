@@ -503,11 +503,11 @@ function approvalHtml(a) {
     return `<div class="ap-done ${a.status}"><span>${AP_DONE[a.status] || a.status}</span><code title="${esc(a.command)}">${esc(one)}</code>${note ? `<span class="why" title="${esc(note)}">${esc(note)}</span>` : ''}</div>`;
   }
   return `<div class="approval" data-ap="${a.id}">
-    <div class="ap-q">${a.kind === 'edit' ? tr('想修改文件') : tr('想运行')}</div>
+    <div class="ap-q">${a.kind === 'mcp' ? tr('想调用 MCP 工具') : a.kind === 'edit' ? tr('想修改文件') : tr('想运行')}</div>
     <pre class="ap-cmd">${esc(a.command)}</pre>
     <input class="ap-note" data-apr maxlength="500" placeholder="${tr('附一句话（可不填）')}" value="${esc(noteDrafts.get(a.id) || '')}">
     <div class="ap-actions"><button class="btn sm primary" type="button" data-apd="allow">${tr('允许')}</button>
-      ${a.kind !== 'edit' && a.programs?.length && a.canAlways !== false ? `<button class="btn sm" type="button" data-apd="always">${tr('一直允许 {0}', [esc(a.programs.join(tr('、')))])}</button>` : ''}
+      ${(!a.kind || a.kind === 'command') && a.programs?.length && a.canAlways !== false ? `<button class="btn sm" type="button" data-apd="always">${tr('一直允许 {0}', [esc(a.programs.join(tr('、')))])}</button>` : ''}
       <button class="btn sm" type="button" data-apd="deny">${tr('拒绝')}</button></div>
   </div>`;
 }

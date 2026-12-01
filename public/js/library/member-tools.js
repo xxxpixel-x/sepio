@@ -67,11 +67,12 @@ export async function permissions(body, originalMembers = []) {
   const result = await lib('check-permissions','POST',{access:body.access,members});
   if (!result.hasConflict) return true;
   const explain = '<ul>' + result.conflicts.map(c => '<li>' + esc(c.memberName + ' · ' + c.mcpName) + '</li>').join('') + '</ul>';
-  const picked = await choice(tr('这些 MCP 需要「可运行命令」'),explain,[
-    ['run',tr('提高权限到「可运行命令」（对全体成员生效）')], ['remove',tr('暂不挂这些 MCP')],
+  const full = result.requiredAccess === 'full';
+  const picked = await choice(full ? tr('Codex 的可写 MCP 需要「全部权限」') : tr('这些 MCP 需要「可运行命令」'),explain,[
+    [result.requiredAccess,full ? tr('提高权限到「全部权限」（对全体成员生效）') : tr('提高权限到「可运行命令」（对全体成员生效）')], ['remove',tr('暂不挂这些 MCP')],
   ]);
   if (!picked) return false;
-  if (picked === 'run') body.access = 'run';
+  if (picked === result.requiredAccess) body.access = result.requiredAccess;
   else body.members = members.map((m,i) => {
     const drop = result.conflicts.filter(c => c.memberIndex === i).map(c => c.mcpId);
     return drop.length ? { ...m,mcp:m.mcp.filter(id => !drop.includes(id)) } : m;

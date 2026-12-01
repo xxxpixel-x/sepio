@@ -339,7 +339,7 @@ export class Chat {
     const opts = { cwd: this.host.workspacePath };
     if (remember && kind === 'command' && isPreapproved(command, this.host.allowedPrograms, opts)) return Promise.resolve({ allow: true });
     if (signal?.aborted) return Promise.resolve({ allow: false });
-    const { programs, canAlways } = parseCommand(command, opts);
+    const { programs, canAlways } = kind === 'command' ? parseCommand(command, opts) : { programs: [], canAlways: false };
     const ap = { id: randomUUID().slice(0, 8), kind, command, programs, canAlways: remember && kind === 'command' && canAlways, status: 'pending', ts: Date.now() };
     (msg.approvals ||= []).push(ap);
     return new Promise((resolve) => {

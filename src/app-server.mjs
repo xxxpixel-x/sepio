@@ -259,8 +259,10 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     space.on('event', (ev) => {
       if (ev.type === 'approval' && ev.approval.status === 'pending') {
         hooks.attention?.();
-        const who = space.data.messages.find((m) => m.id === ev.id)?.name;
-        notify(space, ev.approval.kind === 'edit' ? tr('{0} 想修改文件，等你确认', [who || 'AI']) : tr('{0} 想运行命令，等你确认', [who || 'AI']));
+        const who = space.data.messages.find((m) => m.id === ev.id)?.name || 'AI';
+        const kind = ev.approval.kind;
+        notify(space, kind === 'mcp' ? tr('{0} 想调用 MCP 工具，等你确认', [who])
+          : kind === 'edit' ? tr('{0} 想修改文件，等你确认', [who]) : tr('{0} 想运行命令，等你确认', [who]));
       }
       if (ev.type === 'round_end' && !space.isTask && !ev.stopped) {
         notify(space, ev.failed ? tr('{0} 出错了，讨论已停下', [ev.failed]) : tr('讨论告一段落，轮到你了'));

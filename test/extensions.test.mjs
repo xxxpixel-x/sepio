@@ -258,6 +258,16 @@ test('permission conflicts identify individual members, honor overrides and excl
     assert.ok(mgr.resolveForMember(members[0],{access}).mcp.fetch);
   }
   assert.ok(!mgr.checkPermissionConflicts({access:'read',members:[members[0]]}).hasConflict);
+  const mixed = [{...members[0],engine:'codex',mcp:['custom','fetch']},{...members[1],engine:'pi'}];
+  for (const access of ['read','edit','run','full']) {
+    const result = mgr.checkPermissionConflicts({access,members:mixed});
+    assert.equal(result.hasConflict,access !== 'full');
+    assert.equal(result.requiredAccess,'full');
+    assert.deepEqual(result.conflicts.map(c => [c.memberIndex,c.mcpId,c.requiredAccess]),[
+      ...(access === 'full' ? [] : [[0,'custom','full']]),
+      ...(['read','edit'].includes(access) ? [[1,'custom','run'],[1,'playwright','run']] : []),
+    ]);
+  }
   mgr.updateMcp('custom',{mode:'readonly'});
   assert.ok(mgr.resolveForMember(members[1]).mcp.custom);
 });
@@ -268,20 +278,24 @@ test('Claude and Codex invocations isolate global MCPs and inject only mounted s
   write(path.join(opts.codexHome,'config.toml'),'[mcp_servers."with.dot"]\ncommand="old"\n[mcp_servers.keep]\ncommand="keep"\n');
   const mcp = {keep:{command:'fixture',args:['a"b'],env:{'a.b':'line\nbreak'}}, managed:{url:'https://example.test',headers:{Authorization:'literal'}}};
   const skills = [dir,path.join(dir,'absent')];
-  for (const access of ['read','edit','run']) {
-    const c = extensionOptions({skills,mcp,access,ask:access === 'run',mcpConfigFile:'mounted.json'});
+  for (const [access,ask] of [['read',false],['edit',false],['run',true],['run',false]]) {
+    const c = extensionOptions({skills,mcp,readonlyMcp:['managed','absent'],access,ask,mcpConfigFile:'mounted.json'});
     assert.ok(c.args.includes('--safe-mode')); assert.ok(c.args.includes('--strict-mcp-config'));
     assert.equal(c.args[c.args.indexOf('--mcp-config') + 1],'mounted.json');
     const allowed = c.args[c.args.indexOf('--allowedTools') + 1];
-    assert.match(allowed,/mcp__managed__\*/); assert.doesNotMatch(allowed,/Bash|with.dot/);
+    assert.match(allowed,/mcp__managed__\*/); assert.doesNotMatch(allowed,/absent|with.dot/);
+    assert.equal(allowed.includes('mcp__keep__*'),!ask);
+    assert.equal(allowed.includes('Bash'),access === 'run' && !ask);
+    assert.equal(c.args[c.args.indexOf('--permission-prompts') + 1],ask ? 'host' : 'none');
     assert.equal(c.args[c.args.indexOf('--add-dir') + 1],dir);
     assert.match(c.skillPrompt,/MOUNTED/); assert.doesNotMatch(c.skillPrompt,/DO NOT LOAD/);
   }
   assert.ok(!extensionOptions().args.includes('--mcp-config'));
   const args = isolationArgs(opts.codexHome,{skills,mcp,agentsSkillsDir:opts.agentsSkillsDir});
   assert.match(args.join(' '),/--disable apps --disable plugins --disable hooks -c notify=\[\]/);
-  for (const kv of ['mcp_servers."with.dot".enabled=false','mcp_servers.keep.enabled=true','mcp_servers.keep.command="fixture"',
-    'mcp_servers.keep.args=["a\\"b"]','mcp_servers.keep.env."a.b"="line\\nbreak"','mcp_servers.managed.url="https://example.test"','mcp_servers.managed.http_headers.Authorization="literal"']) assert.ok(args.includes(kv),kv);
+  const servers = args.find(arg => arg.startsWith('mcp_servers='));
+  for (const table of ['"with.dot"={enabled=false}', 'keep={enabled=true,command="fixture",args=["a\\"b"],env={"a.b"="line\\nbreak"}}',
+    'managed={enabled=true,url="https://example.test",http_headers={Authorization="literal"}}']) assert.ok(servers.includes(table), table);
   const config = args.find(arg => arg.startsWith('skills.config='));
   assert.ok(config.includes('unselected')); assert.ok(!config.includes(JSON.stringify(path.join(dir,'SKILL.md'))));
   assert.match(skillPrompt(skills),/MOUNTED/); assert.doesNotMatch(skillPrompt(skills),/DO NOT LOAD/);
@@ -308,8 +322,12 @@ test('runAgentTurn and registry preserve resolved configs and filter by engine c
   assert.notEqual(checked.mcp.fetch.command,'supplied');
   assert.deepEqual(checked.readonlyMcp,['fetch']);
   const direct = createRegistry(createSettings(path.join(opts.dataDir,'settings.json')));
-  assert.deepEqual(Object.keys(direct.extensionOptionsFor('pi',pre).mcp),['playwright']);
-  assert.deepEqual(Object.keys(direct.extensionOptionsFor('pi',{...pre,access:'run'}).mcp),['fetch','playwright']);
+  for (const engine of ['pi','claude-code','codex']) for (const access of ['read','edit','run','full']) {
+    const empty = {skills:[],mcp:{},readonlyMcp:[]};
+    assert.deepEqual(direct.extensionOptionsFor(engine,{...pre,access}),empty);
+    assert.deepEqual(direct.extensionOptionsFor(engine,{...ids,access}),empty);
+    if (['read','edit'].includes(access)) assert.deepEqual(registry.extensionOptionsFor(engine,{...pre,access}),checked);
+  }
   resolve.mock.resetCalls();
   const sink = {};
   await runAgentTurn(registry,{engine:'codex',...ids},{system:'Fixture',prompt:'Hi',cwd:opts.dataDir,access:'read',sink});
@@ -345,11 +363,12 @@ test('space form conflict dialog keeps the parent open and applies only the sele
   const members = [{id:'a',name:'Editor',mcp:['write','docs']},{id:'b',name:'QA',mcp:['docs']}];
   const original = structuredClone(members);
   const conflicts = [{memberIndex:0,memberName:'Editor',mcpId:'write',mcpName:'Write tool'}];
+  let requiredAccess = 'run';
   t.mock.method(globalThis,'fetch',async (_url,req) => {
     if (_url === '/api/app') return new Response(JSON.stringify({language:'en'}));
     const data = JSON.parse(req.body);
     assert.deepEqual(data,{access:'edit',members});
-    return new Response(JSON.stringify({hasConflict:true,requiredAccess:'run',conflicts}));
+    return new Response(JSON.stringify({hasConflict:true,requiredAccess,conflicts}));
   });
   const parent = {open:true};
   let next;
@@ -357,6 +376,7 @@ test('space form conflict dialog keeps the parent open and applies only the sele
     querySelector() { return null; }
     showModal() {
       assert.match(this.innerHTML,/Editor · Write tool/);
+      assert.ok(this.innerHTML.includes(requiredAccess === 'full' ? 'Grant full access to all members' : 'Allow commands for all members'));
       queueMicrotask(() => this.close(next));
     }
     close(choice) { this.returnValue = choice; this.dispatchEvent(new Event('close')); }
@@ -366,10 +386,11 @@ test('space form conflict dialog keeps the parent open and applies only the sele
   globalThis.document = {documentElement:{},querySelectorAll:() => [],createElement: () => new Dialog(),body:{append: dlg => mounted.push(dlg)}};
   t.after(() => { if (originalDocument) globalThis.document = originalDocument; else delete globalThis.document; });
   const {permissions} = await import('../public/js/library/member-tools.js');
-  for (next of ['', 'remove','run']) {
+  for (next of ['', 'remove','run','full']) {
+    requiredAccess = next === 'full' ? 'full' : 'run';
     const body = {access:'edit'};
     assert.equal(await permissions(body,members),!!next);
-    assert.equal(body.access,next === 'run' ? 'run' : 'edit');
+    assert.equal(body.access,next === requiredAccess ? requiredAccess : 'edit');
     if (next === 'remove') assert.deepEqual(body.members.map(m => m.mcp),[['docs'],['docs']]);
     else assert.equal(body.members,undefined);
     assert.deepEqual(members,original);

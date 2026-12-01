@@ -40,6 +40,7 @@ const tool = (call) => update({ sessionUpdate: 'tool_call', ...call });
 async function ask(kind, target) {
   const edit = kind === 'edit';
   const toolCall = { toolCallId: 'tool-' + kind, kind, title: kind, rawInput: kind === 'execute' ? { command: target } : { path: target } };
+  if (edit && has('edit-location')) toolCall.locations = [{ path: option('edit-location') }];
   const kinds = has('no-reject') ? ['allow_once'] : edit ? ['allow_once', 'reject_once'] : ['allow_always', 'reject_once', 'allow_once'];
   const options = kinds.map((k) => ({ kind: k, optionId: 'opt-' + k, name: k }));
   if (has('announce-first')) tool(toolCall);

@@ -176,20 +176,18 @@ export function createRegistry(settings, { mock: mockMode = false, extensions = 
   }
 
   const supportsExtensions = id => !!(entryOf(id)?.module.meta.skills || entryOf(id)?.module.meta.mcp);
-  function extensionOptionsFor(engineId, { skills = [], mcp, readonlyMcp = [], access = 'edit' }) {
-    if (!supportsExtensions(engineId) || (!skills.length && !mcp)) return {};
+  function extensionOptionsFor(engineId, { skills = [], mcp, access = 'edit' } = {}) {
+    if (!supportsExtensions(engineId)) return {};
     const meta = entryOf(engineId).module.meta;
+    if (!extensions) return { ...(meta.skills && { skills: [] }), ...(meta.mcp && { mcp: {}, readonlyMcp: [] }) };
+    if (!skills.length && !mcp) return {};
     const dirs = skills.filter(v => path.isAbsolute(v) && hasSkill(v));
     const ids = skills.filter(v => !path.isAbsolute(v));
-    const raw = Array.isArray(mcp) ? {} : mcp || {};
-    const servers = Array.isArray(mcp) ? mcp : Object.keys(raw);
-    const resolved = extensions?.resolveForMember({ skills: ids, mcp: servers }, { access });
-    // 有资源库时，配置和读写模式一律从库里取。直接传配置时，无模式的服务按可写处理。
-    const mounted = resolved?.mcp ?? (['run', 'full'].includes(access) ? raw
-      : Object.fromEntries(Object.entries(raw).filter(([id]) => readonlyMcp.includes(id))));
+    const servers = Array.isArray(mcp) ? mcp : Object.keys(mcp || {});
+    const resolved = extensions.resolveForMember({ skills: ids, mcp: servers }, { access });
     return {
-      ...(meta.skills && { skills: [...dirs, ...(resolved?.skills || [])] }),
-      ...(meta.mcp && { mcp: mounted, readonlyMcp: resolved?.readonlyMcp ?? readonlyMcp.filter(id => Object.hasOwn(mounted, id)) }),
+      ...(meta.skills && { skills: [...dirs, ...resolved.skills] }),
+      ...(meta.mcp && { mcp: resolved.mcp, readonlyMcp: resolved.readonlyMcp }),
     };
   }
   function runTurn(engineId, { source, skills, mcp, readonlyMcp, onWriteTracking, ...opts }) {

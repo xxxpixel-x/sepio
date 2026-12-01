@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { dirs, hasSkill, parseCodexServers } from '../extension-scan.mjs';
 import { mountedSkills, skillPrompt } from './mounted-skills.mjs';
-import { editActivity, findOnPath, isFile, isWin, capture, runJsonl, resolveNodeShim, nodeRunner, brief } from './proc.mjs';
+import { approvalNote, mcpApproval, readonlyServers, refusal } from './tool-approval.mjs';
+import { AbortedError, editActivity, findOnPath, isFile, isWin, capture, runJsonl, resolveNodeShim, nodeRunner, brief } from './proc.mjs';
 import { usageOf, quotaOf, uncached } from './usage-fields.mjs';
 
 export const meta = {
@@ -111,17 +112,18 @@ export function approvalCommand({ command, commandActions }) {
 
 // 除了「全部权限」，不让 Codex 用上你账号和个人配置里的外部连接：
 // 应用连接器（Gmail、Slack、GitHub…）、插件、hooks、MCP 服务。型号、登录等其余设置照旧。
+const disableExtensions = ['--disable', 'apps', '--disable', 'plugins', '--disable', 'hooks'];
 export function isolationArgs(home, {
-  skills = [], mcp = {}, agentsSkillsDir = process.env.SEPIO_AGENTS_SKILLS_DIR || path.join(home ? path.dirname(home) : os.homedir(), '.agents', 'skills'),
+  skills = [], mcp = {}, configuredServers, agentsSkillsDir = process.env.SEPIO_AGENTS_SKILLS_DIR || path.join(home ? path.dirname(home) : os.homedir(), '.agents', 'skills'),
 } = {}) {
   home ??= process.env.SEPIO_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-  const args = ['--disable', 'apps', '--disable', 'plugins', '--disable', 'hooks', '-c', 'notify=[]'];
-  let config = '';
-  try { config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8'); } catch { /* 没有个人配置 */ }
-  for (const name of Object.keys(parseCodexServers(config))) {
-    if (!Object.hasOwn(mcp, name)) args.push('-c', `mcp_servers.${tomlKey(name)}.enabled=false`);
+  const args = [...disableExtensions, '-c', 'notify=[]'];
+  if (!configuredServers) {
+    let config = '';
+    try { config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8'); } catch { /* 没有个人配置 */ }
+    configuredServers = Object.keys(parseCodexServers(config));
   }
-  args.push(...mountedServerArgs(mcp));
+  args.push(...mountedServerArgs(mcp, configuredServers.filter(name => !Object.hasOwn(mcp, name))));
   const selected = new Set(mountedSkills(skills).map(dir => fs.realpathSync(dir)));
   const disabled = [];
   for (const root of [agentsSkillsDir, path.join(home, 'skills')]) for (const name of dirs(root)) {
@@ -133,22 +135,41 @@ export function isolationArgs(home, {
 }
 
 const tomlKey = key => /^[\w-]+$/.test(key) ? key : JSON.stringify(key);
-function mountedServerArgs(mcp) {
-  const args = [];
+// 0.169 的 -c 会按点拆左侧键名，即使键上有引号。把服务名、环境变量名和请求头名放在右侧 TOML 表里。
+function tomlValue(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return JSON.stringify(value);
+  return '{' + Object.entries(value).map(([key, v]) => `${tomlKey(key)}=${tomlValue(v)}`).join(',') + '}';
+}
+function mountedServerArgs(mcp, disabled = []) {
+  const servers = Object.create(null);
+  for (const id of disabled) servers[id] = { enabled: false };
   for (const [id, config] of Object.entries(mcp)) {
-    const set = (key, value) => args.push('-c', `mcp_servers.${tomlKey(id)}.${key}=${JSON.stringify(value)}`);
-    set('enabled', true);
-    for (const key of ['command','args','url']) if (config[key] !== undefined) set(key, config[key]);
-    for (const [key, value] of Object.entries(config.env || {})) set('env.' + tomlKey(key), value);
-    for (const [key, value] of Object.entries(config.headers || {})) set('http_headers.' + tomlKey(key), value);
+    const fields = { enabled: true };
+    for (const key of ['command','args','url','env']) if (config[key] !== undefined) fields[key] = config[key];
+    if (config.headers) fields.http_headers = config.headers;
+    servers[id] = fields;
   }
-  return args;
+  return Object.keys(servers).length ? ['-c', 'mcp_servers=' + tomlValue(servers)] : [];
 }
 export { skillPrompt };
 // Preserve literal TOML values (including quotes and environment variables) through npm's Windows shim.
 function runCodex(opts) {
   const entry = resolveNodeShim(opts.cmd);
   return runJsonl(entry ? { ...opts, ...nodeRunner(), args: [entry, ...opts.args] } : opts);
+}
+
+// 受信任项目自己的 .codex/config.toml 也可能挂载服务。按 CLI 在本轮 cwd 看到的有效配置禁用其余服务。
+async function isolatedTurnArgs(bin, cwd, skills, mcp, signal) {
+  const list = await capture(bin, ['mcp', 'list', '--json', ...disableExtensions], { cwd, signal });
+  if (signal?.aborted) throw new AbortedError();
+  let servers;
+  if (list.ok) {
+    try { servers = JSON.parse(list.stdout); } catch { /* 无法核实清单 */ }
+  }
+  if (!Array.isArray(servers) || !servers.every(s => typeof s?.name === 'string' && s.name)) {
+    throw new Error(tr('无法读取 Codex 的 MCP 服务列表，请检查 Codex 配置。'));
+  }
+  return isolationArgs(undefined, { skills, mcp, configuredServers: servers.map(s => s.name) });
 }
 /** 接不上上次的会话（被删了、过期了）：调用方据此改发完整上下文开新会话。 */
 const resumeFailedError = (why) => Object.assign(new Error(tr('Codex 接不上上次的会话：{0}', [brief(why || '', 200)])), { resumeFailed: true });
@@ -157,21 +178,24 @@ const resumeFailedError = (why) => Object.assign(new Error(tr('Codex 接不上�
  * sessionId：续接这个会话（只发新内容，系统提示不再重复）；keepSession：新开的会话要留着，返回它的 sessionId。
  * 两者都没有时照旧一次性（--ephemeral）。
  */
-export async function runTurn({ system, prompt, images = [], skills = [], mcp = {}, model, effort, cwd, access = 'edit', noTools = false, signal, onDelta, onActivity, onRaw, onApproval, binOverride, sessionId, keepSession = false }) {
+export async function runTurn({ system, prompt, images = [], skills = [], mcp = {}, readonlyMcp = [], model, effort, cwd, access = 'edit', noTools = false, signal, onDelta, onActivity, onRaw, onApproval, binOverride, sessionId, keepSession = false }) {
   const bin = await findBin(binOverride);
   if (!bin) throw new Error(tr('没有找到 Codex'));
   if (noTools) { skills = []; mcp = {}; access = 'read'; }
+  // 0.169 的 untrusted 仍会按工具注解或个人审批配置直接执行 MCP。两种 run 入口都只挂资源库标为只读的服务。
+  if (access !== 'full') mcp = readonlyServers(mcp, readonlyMcp);
+  const mountArgs = access === 'full' ? mountedServerArgs(mcp) : await isolatedTurnArgs(bin, cwd, skills, mcp, signal);
   system += skillPrompt(skills);
   const persist = !!sessionId || !!keepSession;
   const input = sessionId ? prompt : `${system}\n\n${prompt}`;
-  if (!noTools && access === 'run' && onApproval) return runAsking({ bin, images, skills, mcp, input, model, effort, cwd, signal, onDelta, onActivity, onRaw, onApproval, sessionId, persist });
+  if (!noTools && access === 'run' && onApproval) return runAsking({ bin, images, mountArgs, mcp, input, model, effort, cwd, signal, onDelta, onActivity, onRaw, onApproval, sessionId, persist });
 
   // Codex 的沙箱：只读档 = read-only；全部权限 = 不设沙箱；其余 = 只能写共享文件夹（它运行命令也被限制在这个沙箱里）
   const sandbox = access === 'read' ? 'read-only' : access === 'full' ? 'danger-full-access' : 'workspace-write';
   // exec resume 不认 -s / -C：沙箱走配置项，目录靠进程的工作目录
   const args = [...(noTools ? [] : ['--search']), 'exec', ...(sessionId ? ['resume'] : []), '--json', '--skip-git-repo-check',
     ...(persist ? [] : ['--ephemeral']), ...(sessionId ? ['-c', `sandbox_mode="${sandbox}"`] : ['-s', sandbox, '-C', cwd])];
-  args.push(...(access === 'full' ? mountedServerArgs(mcp) : isolationArgs(undefined, { skills, mcp })));
+  args.push(...mountArgs);
   if (model) args.push('-m', model);
   if (effort) args.push('-c', `model_reasoning_effort="${effort}"`);
   // 图片由 Codex 自己读取，不需要给沙箱内的命令开放数据目录。等号避免吞掉 stdin 的「-」。
@@ -237,8 +261,6 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
 // 它在运行命令之前发来审批请求，回答之后才继续。只读的常见命令（ls、cat 之类）它自己判断为安全，不会来问。
 
 const rpc = (obj) => ({ jsonrpc: '2.0', ...obj });
-const refusal = (note) => tr('「我」没有同意运行刚才那条命令{0}。按这个调整做法，不要换一种写法绕过。', [note ? tr('，理由：{0}', [note]) : '']);
-const approvalNote = (note) => tr('「我」同意了刚才那条命令，并补充：{0}', [note]);
 
 // app-server 的用量（0.169 实测）：thread/tokenUsage/updated 里 total 是这个会话的合计，
 // last 是最后一次请求，modelContextWindow 是窗口；account/rateLimits/updated 里 primary / secondary 是各个额度窗口。
@@ -261,7 +283,7 @@ export function appServerUsage(tokens, limits, base = null) {
   });
 }
 
-async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, signal, onDelta, onActivity, onRaw, onApproval, sessionId, persist }) {
+async function runAsking({ bin, images, mountArgs, mcp, input, model, effort, cwd, signal, onDelta, onActivity, onRaw, onApproval, sessionId, persist }) {
   let threadId = null;
   let resumeFailed = false;
   let tokens = null;
@@ -280,24 +302,37 @@ async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, 
   async function answer(m, ctl) {
     const p = m.params || {};
     const reply = (result) => ctl.send(rpc({ id: m.id, result }));
+    let request, decision;
     if (m.method === 'item/commandExecution/requestApproval') {
-      const d = await ctl.hold(onApproval({ command: approvalCommand(p) }));
-      reply({ decision: d.allow ? 'accept' : 'decline' });
-      // 附的话（同意、拒绝都可以）：用 turn/steer 插进这一轮
-      if (d.note) {
-        const text = d.allow ? approvalNote(d.note) : refusal(d.note);
-        ctl.send(rpc({ id: `steer-${m.id}`, method: 'turn/steer', params: { threadId: p.threadId, expectedTurnId: p.turnId, input: [{ type: 'text', text, text_elements: [] }] } }));
+      request = { command: approvalCommand(p) };
+      decision = await ctl.hold(onApproval(request));
+      reply({ decision: decision.allow ? 'accept' : 'decline' });
+    } else if (m.method === 'mcpServer/elicitation/request') {
+      // 即使资源库标为只读，Codex 也可能为普通工具发来确认。其他表单或登录请求不代答。
+      const meta = p._meta;
+      const confirmation = p.mode === 'form' && p.requestedSchema?.type === 'object' && !Object.keys(p.requestedSchema.properties || {}).length;
+      if (!confirmation || !Object.hasOwn(mcp, p.serverName) || meta?.codex_approval_kind !== 'mcp_tool_call'
+          || typeof meta.tool_name !== 'string' || !meta.tool_name) {
+        return reply({ action: 'decline', content: null });
       }
+      request = mcpApproval(p.serverName, meta.tool_name, meta.tool_params ?? {});
+      decision = await ctl.hold(onApproval(request));
+      reply({ action: decision.allow ? 'accept' : 'decline', content: decision.allow ? {} : null });
     } else if (m.method === 'item/fileChange/requestApproval') {
-      reply({ decision: 'decline' }); // 共享文件夹里的修改不会来问；来问的是文件夹以外的，超出权限
+      return reply({ decision: 'decline' }); // 共享文件夹里的修改不会来问；来问的是文件夹以外的，超出权限
     } else {
-      ctl.send(rpc({ id: m.id, error: { code: -32601, message: tr('这里不支持这个请求') } }));
+      return ctl.send(rpc({ id: m.id, error: { code: -32601, message: tr('这里不支持这个请求') } }));
+    }
+    // 附的话（同意、拒绝都可以）：用 turn/steer 插进这一轮
+    if (decision.note) {
+      const text = decision.allow ? approvalNote(request.kind, decision.note) : refusal(request.kind, decision.note);
+      ctl.send(rpc({ id: `steer-${m.id}`, method: 'turn/steer', params: { threadId: p.threadId, expectedTurnId: p.turnId, input: [{ type: 'text', text, text_elements: [] }] } }));
     }
   }
 
   const r = await runCodex({
     cmd: bin,
-    args: ['app-server', ...isolationArgs(undefined, { skills, mcp }), '-c', 'web_search="live"'],
+    args: ['app-server', ...mountArgs, '-c', 'web_search="live"'],
     cwd,
     keepInput: true,
     signal,
@@ -310,7 +345,10 @@ async function runAsking({ bin, images, skills, mcp, input, model, effort, cwd, 
         : rpc({ id: 'thread', method: 'thread/start', params: { cwd, sandbox: 'workspace-write', approvalPolicy: 'untrusted', ephemeral: !persist, ...(model ? { model } : {}) } }),
     ],
     onEvent(m, ctl) {
-      if (m.method && m.id != null) { answer(m, ctl); return; }          // 它来问我们
+      if (m.method && m.id != null) {
+        answer(m, ctl).catch(err => { failure = err.message || tr('请求失败'); ctl.finish(); });
+        return;
+      }
       if (m.id != null) {                                                // 我们请求的结果
         if (m.error && !String(m.id).startsWith('steer-')) {
           failure = m.error.message || tr('请求失败');

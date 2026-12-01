@@ -173,10 +173,10 @@ test('codex runs without the user\'s connectors, plugins, hooks and MCP servers'
   const home = tempDir(t);
   fs.writeFileSync(path.join(home, 'config.toml'), 'model = "x"\n[mcp_servers.node_repl]\ncommand = "a"\n[mcp_servers.node_repl.env]\nK = "v"\n[mcp_servers."my tools"]\ncommand = "b"\n');
   const args = isolationArgs(home).join(' ');
-  for (const part of ['--disable apps', '--disable plugins', '--disable hooks', 'notify=[]', 'mcp_servers.node_repl.enabled=false', 'mcp_servers."my tools".enabled=false']) {
+  for (const part of ['--disable apps', '--disable plugins', '--disable hooks', 'notify=[]', 'node_repl={enabled=false}', '"my tools"={enabled=false}']) {
     assert.ok(args.includes(part), part);
   }
-  assert.ok(!args.includes('mcp_servers.node_repl.env'));
+  assert.ok(!args.includes('env='));
   assert.ok(isolationArgs(path.join(home, 'missing')).includes('apps'));
 });
 

@@ -6,6 +6,7 @@ import { AbortedError, brief, IDLE_MS, stalledError } from './proc.mjs';
 import { imageError } from './image-error.mjs';
 import { contextOf, usageOf } from './usage-fields.mjs';
 import { activityOf, canRunUnconfined, findShell, toolsFor } from './pi/tools.mjs';
+import { readonlyServers } from './tool-approval.mjs';
 
 export { findShell, insideDir, toolsFor } from './pi/tools.mjs';
 
@@ -57,7 +58,7 @@ export async function runTurn({
   const policy = { readOnlyDirs: noTools ? [] : readOnlyDirs, onApproval: noTools ? undefined : onApproval };
   const tools = noTools ? [] : toolsFor(access, shell, policy);
   if (noTools) { skills = []; mcp = {}; readOnlyDirs = []; }
-  else if (!canRunUnconfined(access, policy)) mcp = Object.fromEntries(Object.entries(mcp).filter(([id]) => readonlyMcp.includes(id)));
+  else if (!canRunUnconfined(access, policy)) mcp = readonlyServers(mcp, readonlyMcp);
   const name = conn?.name || 'Pi';
   const controller = new AbortController();
   const stopped = Promise.withResolvers();

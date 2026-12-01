@@ -6,6 +6,7 @@ import { mountedSkills, skillPrompt } from './mounted-skills.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { editActivity, findOnPath, isFile, capture, runJsonl, brief, relPath } from './proc.mjs';
+import { approvalNote, mcpApproval, refusal } from './tool-approval.mjs';
 import { usageOf, quotaOf, contextOf } from './usage-fields.mjs';
 
 export const meta = {
@@ -154,15 +155,32 @@ function accessArgs(access, ask = false, mcpTools = []) {
   ];
 }
 
-const refusal = (note) => tr('「我」没有同意运行这条命令{0}。按这个调整做法，不要换一种写法绕过。', [note ? tr('，理由：{0}', [note]) : '']);
-const approvalNote = (note) => tr('「我」同意了刚才那条命令，并补充：{0}', [note]);
+// 2.1.330 的工具名前缀保留 "-" 和 "__"，把 "." 换成 "_"。兼容使用原名或也转义 "-" 的客户端。
+const mcpAliases = id => [...new Set([id, id.replaceAll('.', '_'), id.replace(/[.-]/g, '_')])];
+const mcpPattern = name => `mcp__${name}__*`;
 
-export function extensionOptions({ skills = [], mcp = {}, access = 'edit', ask = false, mcpConfigFile = '', noTools = false } = {}) {
+function writableMcpRequest({ tool_name: tool, mcp_server: owner, input = {} }, mcp, readonlyMcp) {
+  if (typeof tool !== 'string' || !tool.startsWith('mcp__')) return;
+  // 新版本报告原服务名。旧版本用已挂载服务的最长前缀判断；同长且重名时无法确认归属。
+  const matches = Object.keys(mcp).filter(id => (!owner || owner.name === id)
+    && mcpAliases(id).some(alias => tool.startsWith(`mcp__${alias}__`))).sort((a, b) => b.length - a.length);
+  const [server, second] = matches;
+  if (!server || server.length === second?.length || readonlyMcp.includes(server)) return;
+  const name = tool.slice(`mcp__${server}__`.length);
+  if (name) return mcpApproval(server, name, input);
+}
+
+export function extensionOptions({ skills = [], mcp = {}, readonlyMcp = [], access = 'edit', ask = false, mcpConfigFile = '', noTools = false } = {}) {
   if (noTools) {
     return { args: ['--tools', '', '--allowedTools', '', '--permission-mode', 'default', '--permission-prompts', 'none', '--safe-mode', '--strict-mcp-config'], skillPrompt: '' };
   }
   const names = mcpConfigFile ? Object.keys(mcp) : [];
-  const args = [...accessArgs(access, ask, names.map(name => `mcp__${name}__*`)), '--safe-mode', '--strict-mcp-config'];
+  const writable = new Set(names.filter(id => !readonlyMcp.includes(id)).flatMap(mcpAliases));
+  const allowed = ask ? names.filter(id => readonlyMcp.includes(id) && !mcpAliases(id).some(alias => writable.has(alias))) : names;
+  const patterns = [...new Set(allowed.flatMap(mcpAliases))].map(mcpPattern);
+  const args = [...accessArgs(access, ask, patterns), '--safe-mode', '--strict-mcp-config'];
+  // safe-mode 仍会读取个人 permissions.allow。显式 ask 才能保证这些服务每次都经过 Sepio。
+  if (ask && writable.size) args.push('--settings', JSON.stringify({ permissions: { ask: [...writable].map(mcpPattern) } }));
   if (names.length) args.push('--mcp-config', mcpConfigFile);
   for (const dir of mountedSkills(skills)) args.push('--add-dir', dir);
   return { args, skillPrompt: skillPrompt(skills) };
@@ -227,13 +245,15 @@ function friendly(text, bin, source) {
  * 接续时用 --system-prompt-snapshot off，否则会一直沿用原会话第一次记下的系统提示，Sepio 的规则传不进去。
  */
 /** source / configDir：成员的模型来源（接口）和它独立的配置目录，由注册表给。 */
-export async function runTurn({ system, prompt, images = [], skills = [], mcp = {}, model, effort, cwd, access = 'edit', noTools = false, signal, onDelta, onActivity, onRaw, onApproval, binOverride, sessionId, fork = false, resumeAt, source, configDir, keepSession = false, sessionHome, imported = false }) {
+export async function runTurn({ system, prompt, images = [], skills = [], mcp = {}, readonlyMcp = [], model, effort, cwd, access = 'edit', noTools = false, signal, onDelta, onActivity, onRaw, onApproval, binOverride, sessionId, fork = false, resumeAt, source, configDir, keepSession = false, sessionHome, imported = false }) {
   const ask = !noTools && access === 'run' && !!onApproval;
   const bin = findBin(binOverride);
   if (!bin) throw new Error(tr('没有找到 Claude Code'));
   const sysFile = path.join(os.tmpdir(), `rt-sys-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
   const mcpConfigFile = sysFile + '.json';
-  const ext = extensionOptions({ skills: noTools ? [] : skills, mcp: noTools ? {} : mcp, access, ask, mcpConfigFile, noTools });
+  const ext = extensionOptions({ skills, mcp, readonlyMcp, access, ask, mcpConfigFile, noTools });
+  const hasMcp = !noTools && Object.keys(mcp).length > 0;
+  const interactive = ask || hasMcp;
 
   const args = [
     '-p',
@@ -241,7 +261,7 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
     '--verbose',
     '--include-partial-messages',
     '--append-system-prompt-file', sysFile,
-    ...(ask || images.length ? ['--input-format', 'stream-json'] : []),
+    ...(interactive || images.length ? ['--input-format', 'stream-json'] : []),
     ...ext.args,
   ];
   const persist = !!sessionId || !!keepSession;
@@ -271,45 +291,55 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
   let blocks = 0;
   const emit = (t) => { if (t) { text += t; onDelta?.(t); } };
 
-  // Claude 想用一个没预先放行的工具：命令交给你决定；其他（比如改共享文件夹以外的文件）照旧拒绝
+  // 只有命令和资源库中可写服务的工具可以逐次询问，其余超出权限的请求直接拒绝。
   async function answerPermission(msg, ctl) {
     const { tool_name: tool, input = {} } = msg.request;
-    let response;
+    const request = COMMAND_TOOLS.has(tool) ? { command: input.command || '' } : writableMcpRequest(msg.request, mcp, readonlyMcp);
+    let response = { behavior: 'deny', message: tr('超出了当前权限。') };
     let note = '';
-    if (COMMAND_TOOLS.has(tool)) {
-      const d = await ctl.hold(onApproval({ command: input.command || '' }));
-      response = d.allow ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: refusal(d.note) };
-      if (d.allow) note = d.note;
-    } else {
-      response = { behavior: 'deny', message: tr('超出了当前权限。') };
+    if (ask && request) {
+      const d = await ctl.hold(onApproval(request));
+      if (d?.allow === true) {
+        response = { behavior: 'allow', updatedInput: input };
+        if (d.note) note = approvalNote(request.kind, d.note);
+      } else {
+        response = { behavior: 'deny', message: refusal(request.kind, d?.note) };
+      }
     }
     ctl.send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response } });
     // 同意时附的话：紧跟着发一条消息，Claude 在这一轮里就会读到（Claude Code 2.1.321 实测）
-    if (note) ctl.send({ type: 'user', message: { role: 'user', content: approvalNote(note) }, parent_tool_use_id: null, session_id: '' });
+    if (note) ctl.send({ type: 'user', message: { role: 'user', content: note }, parent_tool_use_id: null, session_id: '' });
   }
 
   try {
     fs.writeFileSync(sysFile, system + ext.skillPrompt, { mode: 0o600, flag: 'wx' });
-    if (Object.keys(mcp).length) fs.writeFileSync(mcpConfigFile, JSON.stringify({ mcpServers: mcp }), { mode: 0o600, flag: 'wx' });
+    if (hasMcp) fs.writeFileSync(mcpConfigFile, JSON.stringify({ mcpServers: mcp }), { mode: 0o600, flag: 'wx' });
+    const userMessage = { type: 'user', message: { role: 'user', content: images.length ? [
+      { type: 'text', text: prompt },
+      ...images.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.type, data: fs.readFileSync(i.path, 'base64') } })),
+    ] : prompt }, parent_tool_use_id: null, session_id: '' };
     const r = await runJsonl({
       cmd: bin,
       args,
       cwd,
       env,
-      // 双向通信时先握手（不握手 Claude 不会把权限请求发过来），再发这次的输入
-      input: ask || images.length ? [
-        ...(ask ? [{ type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } }] : []),
-        { type: 'user', message: { role: 'user', content: images.length ? [
-          { type: 'text', text: prompt },
-          ...images.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.type, data: fs.readFileSync(i.path, 'base64') } })),
-        ] : prompt }, parent_tool_use_id: null, session_id: '' },
+      // 2.1.330 在 safe-mode 下也会跳过显式的配置文件。经 stdio 设置本轮服务，收到挂载回复后再发言。
+      input: interactive || images.length ? [
+        ...(interactive ? [{ type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } }] : []),
+        hasMcp ? { type: 'control_request', request_id: 'mount', request: { subtype: 'mcp_set_servers', servers: mcp } } : userMessage,
       ] : prompt,
-      keepInput: ask,
+      keepInput: interactive,
       signal,
       onRaw,
       onEvent(msg, ctl) {
-        if (msg.type === 'control_request' && msg.request?.subtype === 'can_use_tool') {
-          answerPermission(msg, ctl);
+        if (hasMcp && msg.type === 'control_response' && msg.response?.request_id === 'mount') {
+          if (msg.response.subtype === 'success') ctl.send(userMessage);
+          else { result = { is_error: true, result: msg.response.error || tr('MCP 服务挂载失败') }; ctl.finish(); }
+        } else if (msg.type === 'control_request' && msg.request?.subtype === 'can_use_tool') {
+          answerPermission(msg, ctl).catch(err => {
+            result = { is_error: true, result: err.message || tr('请求失败') };
+            ctl.finish();
+          });
         } else if (msg.type === 'stream_event') {
           const ev = msg.event || {};
           if (ev.type === 'content_block_start' && ev.content_block?.type === 'text') {
@@ -326,7 +356,7 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
           rateLimit = msg.rate_limit_info || null;
         } else if (msg.type === 'result') {
           result = msg;
-          if (ask) ctl.finish();
+          if (interactive) ctl.finish();
         }
       },
     });

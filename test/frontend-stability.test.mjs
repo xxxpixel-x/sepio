@@ -75,6 +75,21 @@ test('language bootstrap and JSON requests send the desktop token when available
   }
 });
 
+test('MCP cards label the tool call and offer only a one-time decision', async t => {
+  const { messageHtml } = await import('../public/js/chat.js');
+  const { t: translate } = await import('../public/i18n.js');
+  state.space = space();
+  t.after(() => { state.space = null; });
+  const msg = { kind: 'ai', id: 'fixture', name: 'Member', memberId: 'm', ts: 1 };
+  const card = { id: 'tool', kind: 'mcp', command: 'git · echo · {}', status: 'pending', programs: ['git'], canAlways: false };
+  const html = messageHtml({ ...msg, approvals: [card] });
+  assert.match(html, /想调用 MCP 工具/);
+  assert.match(html, /data-apd="allow"/);
+  assert.match(html, /data-apd="deny"/);
+  assert.doesNotMatch(html, /data-apd="always"/);
+  assert.equal(translate('想调用 MCP 工具', {}, 'en'), 'Wants to use an MCP tool');
+});
+
 function editorFixture(t) {
   const body = element('#filesBody');
   const nodes = new Map();
