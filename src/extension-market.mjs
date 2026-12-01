@@ -3,10 +3,29 @@ import { safeId, webUrl } from './library-store.mjs';
 import { t as tr } from './i18n.mjs';
 
 const groups = ['skills','mcp','roles','teams'];
+const maxSkillBytes = 5_000_000;
+const tooLarge = () => Object.assign(new Error(tr('资源太大')), { code: 'ERR_RESOURCE_TOO_LARGE' });
 export async function request(fetchFn, url, timeout = 8000) {
   const r = await fetchFn(url, { signal: AbortSignal.timeout(timeout) });
   if (!r || r.ok === false) throw new Error(tr('下载失败'));
   return r;
+}
+
+function packageLauncher(pkg) {
+  const npm = pkg.registryType === 'npm', args = npm ? ['-y'] : [], secretArgs = [];
+  function append(specs = []) {
+    for (const spec of specs) {
+      if (spec.type === 'named') args.push(spec.name);
+      const value = spec.value ?? spec.default;
+      if (value === undefined) continue;
+      if (spec.isSecret) secretArgs.push(args.length);
+      args.push(value);
+    }
+  }
+  append(pkg.runtimeArguments);
+  args.push(pkg.identifier);
+  append(pkg.packageArguments);
+  return { command: npm ? 'npx' : 'uvx', args, ...(secretArgs.length && { secretArgs }) };
 }
 
 export function marketplace(fetchFn, installed) {
@@ -45,17 +64,16 @@ export function marketplace(fetchFn, installed) {
         if (!s.name || !(remote || pkg || s.command || s.url)) continue;
         const id = safeId((s.id || s.name).toLowerCase().replace(/[^a-z0-9_-]+/g,'-').slice(0,64));
         const description = String(s.description || '');
-        const describedReadOnly = /\bread[- ]only\b/i.test(description) && !/\b(not|write|create|update|delete|modify|mutating)\b/i.test(description);
-        const mode = s.mode === 'readonly' || (!s.mode && (s.annotations?.readOnlyHint === true || describedReadOnly)) ? 'readonly' : 'mutating';
         const vars = remote?.headers || pkg?.environmentVariables || [];
         const envKeys = vars.filter(x => x.name).map(x => ({ key: x.name, label: { en: x.description || x.name, zh: x.name },
           required: !!x.isRequired, secret: x.isSecret !== false, ...(remote && { header: true }) }));
         const url = webUrl(remote?.url || s.url);
-        const argsOf = list => (list || []).flatMap(arg => arg.type === 'named' ? [arg.name, arg.value ?? arg.default].filter(Boolean) : [arg.value ?? arg.default].filter(Boolean));
-        const args = pkg ? [...(pkg.registryType === 'npm' ? ['-y'] : []), ...argsOf(pkg.runtimeArguments), pkg.identifier, ...argsOf(pkg.packageArguments)] : [];
-        results.set(id, { id, name: s.title || s.name, description, mode, sourceUrl: webUrl(s.sourceUrl || s.repository?.url || s.websiteUrl),
-          transport: url ? 'http' : 'stdio', ...(url ? { url } : { command: s.command || (pkg.registryType === 'npm' ? 'npx' : 'uvx'),
-            args: s.args || args }), envKeys: s.envKeys || envKeys });
+        let launcher = pkg ? packageLauncher(pkg) : { args: [] };
+        if (s.args) launcher = { command: launcher.command, args: s.args };
+        if (s.command) launcher.command = s.command;
+        if (!url && (typeof launcher.command !== 'string' || !Array.isArray(launcher.args) || !launcher.args.every(arg => typeof arg === 'string'))) continue;
+        results.set(id, { id, name: s.title || s.name, description, mode: 'mutating', sourceUrl: webUrl(s.sourceUrl || s.repository?.url || s.websiteUrl),
+          transport: url ? 'http' : 'stdio', ...(url ? { url } : launcher), envKeys: s.envKeys || envKeys });
       }
     } catch (e) { registryError = e.message || tr('注册表暂不可用'); }
     for (const x of catalog.mcp) if (JSON.stringify([x.id,x.name,x.summary]).toLowerCase().includes(q.toLowerCase()) && !results.has(x.id)) results.set(x.id, x);
@@ -77,7 +95,7 @@ export async function githubFiles(fetchFn, location) {
   const files = Object.create(null);
   let count = 0, size = 0;
   async function visit(relative) {
-    if (++count > 80) throw new Error(tr('资源太大'));
+    if (++count > 80) throw tooLarge();
     const r = await request(fetchFn, base + relative.split('/').map(encodeURIComponent).join('/'));
     const data = await r.json();
     if (Array.isArray(data)) {
@@ -89,14 +107,26 @@ export async function githubFiles(fetchFn, location) {
     } else {
       if (!relative || data.encoding !== 'base64' || typeof data.content !== 'string') throw new Error(tr('下载失败'));
       const buf = Buffer.from(data.content, 'base64');
-      if ((size += buf.length) > 5_000_000) throw new Error(tr('资源太大'));
+      if ((size += buf.length) > maxSkillBytes) throw tooLarge();
       files[relative] = buf;
     }
   }
   try { await visit(''); }
-  catch {
+  catch (e) {
+    if (e.code === 'ERR_RESOURCE_TOO_LARGE') throw e;
     const url = 'https://raw.githubusercontent.com/' + location.repo + '/HEAD/' + (location.dir ? location.dir + '/' : '') + 'SKILL.md';
-    return { 'SKILL.md': await (await request(fetchFn, url)).text() };
+    const response = await request(fetchFn, url);
+    if (Number(response.headers?.get('content-length')) > maxSkillBytes) {
+      await response.body?.cancel();
+      throw tooLarge();
+    }
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of response.body ?? [Buffer.from(await response.text())]) {
+      if ((bytes += chunk.length) > maxSkillBytes) throw tooLarge();
+      chunks.push(chunk);
+    }
+    return { 'SKILL.md': Buffer.concat(chunks).toString('utf8') };
   }
   return files;
 }

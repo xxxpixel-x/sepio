@@ -1,5 +1,6 @@
 import { $, $$, ICON, api, esc, getLanguage, toast, tr } from '../util.js';
 import { register } from '../slots.js';
+import { maskedLaunch, sensitiveKey } from './mcp-launch.js';
 
 export const lib = (route, method = 'GET', body) => api('/api/library/' + route, { method, body });
 export const local = value => typeof value === 'string' ? value : value?.[getLanguage()] || '';
@@ -13,6 +14,18 @@ export const checks = (key, items, selected = []) => `<div class="lib-chips">${i
 export const checked = (form, name) => $$(`[name="${name}"]:checked`, form).map(el => el.value);
 export const value = (form, name) => form.elements.namedItem(name)?.value || '';
 export const report = e => toast(e.message, 'error');
+export const resourceNotice = () => '<p class="lib-notice hint">' + esc(tr('Skill 和 MCP 是全局资源，所有空间都可以选用。删除空间后，这些资源仍会保留。新安装的 Skill 默认只存放在 Sepio 数据目录中，安装时勾选后才会链接到本机 CLI。')) + '</p>';
+
+export function sourceLink(url) {
+  if (!/^https?:\/\//i.test(url)) return '';
+  const safe = maskedLaunch({ transport:'http', url }).url;
+  return `<a class="lib-source" href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${tr('来源')}${ICON.external}</a>`;
+}
+export function launchPreview(server) {
+  const { command, args, url } = maskedLaunch(server, { expand: true });
+  const text = url ?? (command || args.length ? JSON.stringify([command, ...args]) : '');
+  return text ? `<div class="lib-launch"><span class="label">${url === undefined ? tr('启动命令与参数（argv）') : 'HTTP URL'}</span><code>${esc(text)}</code></div>` : '';
+}
 
 export function openSubModal(html) {
   const dialog = document.createElement('dialog');
@@ -86,22 +99,39 @@ export async function importMarkdown() {
     f => lib('import/commit','POST',{ markdown, overwrite: !!f.elements.overwrite?.checked }), { confirm: tr('导入') });
   }, { confirm: tr('预览') });
 }
+function skillInstallDialog(title, html, details) {
+  return formDialog(title, html + `<label class="check-row"><input type="checkbox" name="linkToCli"> ${esc(tr('同时链接到本机 CLI（~/.agents/skills 与 ~/.claude/skills）'))}</label>`,
+    form => lib('skills/install','POST',{ ...details(form), linkToCli: form.elements.linkToCli.checked }), { confirm: tr('安装') });
+}
 export function githubDialog() {
-  return formDialog(tr('从 GitHub 安装 skill'), field(tr('仓库路径'), input('repo','','required placeholder="owner/repo/path"')),
-    form => lib('skills/install','POST',{ repo: value(form,'repo').trim() }), { confirm: tr('安装') });
+  return skillInstallDialog(tr('从 GitHub 安装 skill'), field(tr('仓库路径'), input('repo','','required placeholder="owner/repo/path"')),
+    form => ({ repo: value(form,'repo').trim() }));
 }
 
 export async function installItem(group, item) {
   if (group === 'roles' || group === 'teams') return lib('marketplace/install-' + (group === 'roles' ? 'role' : 'team'),'POST',{ id: item.id });
-  if (group === 'skills') return lib('skills/install','POST',{ id: item.id, ...(item.installType === 'github' && { repo: item.repo, subdir: item.subdir }) });
+  if (group === 'skills') return skillInstallDialog(local(item.name), sourceLink(item.sourceUrl),
+    () => ({ id: item.id, ...(item.installType === 'github' && { repo: item.repo, subdir: item.subdir }) }));
   const keys = item.envKeys || [];
-  const install = (form) => {
-    const env = {}, headers = { ...item.headers };
-    keys.forEach((k,i) => { const v = form && value(form,'v' + i); if (v) (k.header ? headers : env)[k.key] = v; });
-    return lib('mcp/install','POST',{ id: item.id, name: local(item.name), description: local(item.summary) || item.description,
-      mode: item.mode, transport: item.transport, command: item.command, args: item.args, url: item.url, source: item.sourceUrl,
-      env, headers, envKeys: keys, secretKeys: keys.filter(k => k.secret).map(k => k.key) });
+  const secret = k => k.secret || k.header || sensitiveKey(k.key) || item.secretKeys?.includes(k.key);
+  const mode = item.mode || 'mutating';
+  const settings = form => {
+    const env = { ...item.env }, headers = { ...item.headers };
+    keys.forEach((k,i) => { const v = value(form, 'v' + i); if (v) (k.header ? headers : env)[k.key] = v; });
+    return { id: item.id, name: local(item.name), description: local(item.summary) || item.description,
+      mode, transport: item.transport, command: item.command, args: item.args, url: item.url, source: item.sourceUrl,
+      ...(item.secretArgs && { secretArgs: item.secretArgs }),
+      env, headers, envKeys: keys, secretKeys: [...new Set([...(item.secretKeys || []), ...keys.filter(secret).map(k => k.key)])] };
   };
-  return keys.length ? formDialog(local(item.name), keys.map((k,i) => field(local(k.label) || k.key,
-    input('v' + i,'', (k.secret ? 'type="password" autocomplete="new-password" ' : '') + (k.required ? 'required' : '')))).join(''), install, { confirm: tr('安装') }) : install();
+  const inputs = keys.map((k,i) => {
+    const label = [k.header ? tr('请求头') : tr('环境变量'), k.key, k.required ? tr('必填') : tr('可选')].join(' · ');
+    const description = local(k.label);
+    return field(label, input('v' + i, '', (secret(k) ? 'type="password" autocomplete="new-password" ' : '') + (k.required ? 'required' : ''))
+      + (description && description !== k.key ? `<small class="hint">${esc(description)}</small>` : ''));
+  }).join('');
+  return formDialog(local(item.name), `<div data-launch>${launchPreview(item)}</div>
+    <div class="lib-access"><span class="label">${tr('权限')}</span>${modeChip(mode)}${sourceLink(item.sourceUrl)}</div>` + inputs,
+  form => lib('mcp/install','POST',settings(form)), { confirm: tr('安装'), init(form) {
+    form.oninput = () => { $('[data-launch]',form).innerHTML = launchPreview(settings(form)); };
+  } });
 }

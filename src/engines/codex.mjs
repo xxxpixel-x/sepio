@@ -113,10 +113,25 @@ export function approvalCommand({ command, commandActions }) {
 // 除了「全部权限」，不让 Codex 用上你账号和个人配置里的外部连接：
 // 应用连接器（Gmail、Slack、GitHub…）、插件、hooks、MCP 服务。型号、登录等其余设置照旧。
 const disableExtensions = ['--disable', 'apps', '--disable', 'plugins', '--disable', 'hooks'];
-export function isolationArgs(home, {
-  skills = [], mcp = {}, configuredServers, agentsSkillsDir = process.env.SEPIO_AGENTS_SKILLS_DIR || path.join(home ? path.dirname(home) : os.homedir(), '.agents', 'skills'),
-} = {}) {
-  home ??= process.env.SEPIO_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+const codexHome = () => process.env.SEPIO_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+function skillIsolationArgs(skills, home, agentsSkillsDir) {
+  const selected = new Set(mountedSkills(skills).map(dir => fs.realpathSync(path.join(dir, 'SKILL.md'))));
+  const disabled = new Set();
+  for (const root of [agentsSkillsDir, path.join(home, 'skills')]) for (const name of dirs(root)) {
+    const dir = path.resolve(root, name);
+    if (!hasSkill(dir)) continue;
+    const file = path.join(dir, 'SKILL.md'), real = fs.realpathSync(file);
+    if (!selected.has(real)) {
+      // Codex can discover a linked skill by its CLI path or by its resolved path.
+      disabled.add(file); disabled.add(real);
+    }
+  }
+  const entries = [...disabled].map(file => `{path=${JSON.stringify(file)},enabled=false}`);
+  return entries.length ? ['-c', `skills.config=[${entries.join(',')}]`] : [];
+}
+const agentsSkillsRoot = home => process.env.SEPIO_AGENTS_SKILLS_DIR || path.join(home ? path.dirname(home) : os.homedir(), '.agents', 'skills');
+export function isolationArgs(home, { skills = [], mcp = {}, configuredServers, agentsSkillsDir = agentsSkillsRoot(home) } = {}) {
+  home ??= codexHome();
   const args = [...disableExtensions, '-c', 'notify=[]'];
   if (!configuredServers) {
     let config = '';
@@ -124,13 +139,7 @@ export function isolationArgs(home, {
     configuredServers = Object.keys(parseCodexServers(config));
   }
   args.push(...mountedServerArgs(mcp, configuredServers.filter(name => !Object.hasOwn(mcp, name))));
-  const selected = new Set(mountedSkills(skills).map(dir => fs.realpathSync(dir)));
-  const disabled = [];
-  for (const root of [agentsSkillsDir, path.join(home, 'skills')]) for (const name of dirs(root)) {
-    const dir = path.join(root, name);
-    if (hasSkill(dir) && !selected.has(fs.realpathSync(dir))) disabled.push(`{path=${JSON.stringify(path.join(dir, 'SKILL.md'))},enabled=false}`);
-  }
-  if (disabled.length) args.push('-c', `skills.config=[${disabled.join(',')}]`);
+  args.push(...skillIsolationArgs(skills, home, agentsSkillsDir));
   return args;
 }
 
@@ -184,7 +193,8 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
   if (noTools) { skills = []; mcp = {}; access = 'read'; }
   // 0.169 的 untrusted 仍会按工具注解或个人审批配置直接执行 MCP。两种 run 入口都只挂资源库标为只读的服务。
   if (access !== 'full') mcp = readonlyServers(mcp, readonlyMcp);
-  const mountArgs = access === 'full' ? mountedServerArgs(mcp) : await isolatedTurnArgs(bin, cwd, skills, mcp, signal);
+  const mountArgs = access === 'full' ? [...mountedServerArgs(mcp), ...skillIsolationArgs(skills, codexHome(), agentsSkillsRoot())]
+    : await isolatedTurnArgs(bin, cwd, skills, mcp, signal);
   system += skillPrompt(skills);
   const persist = !!sessionId || !!keepSession;
   const input = sessionId ? prompt : `${system}\n\n${prompt}`;

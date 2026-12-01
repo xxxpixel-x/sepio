@@ -103,7 +103,7 @@ Long multi-AI discussions quickly exhaust context windows or lose track of earli
 Open **Settings → Library** to manage reusable building blocks across spaces:
 
 - **Role Cards & Preset Teams** — Ships with 7 built-in bilingual role cards and preset teams. Customize instructions, reset defaults anytime, start directly from a team on the welcome screen, or export/import cards as standalone Markdown files with preview.
-- **Skills & MCP Marketplace** — Scan local skills and MCP servers already installed on your machine, browse and install from the built-in **Marketplace**, symlink skills across engines, and keep MCP secrets in Sepio's isolated storage without polluting global CLI configs.
+- **Skills & MCP Marketplace** — All spaces share the library, and its resources survive space deletion. Sepio scans existing local tools and installs new skills in its own data directory. Select the local CLI option during installation to also link a skill into `~/.agents/skills` and `~/.claude/skills`. Before installing an MCP server, review its launch command and arguments or HTTP URL, permission mode, and requested credentials.
 - **Per-Member Isolated Mounting** — Mount specific skills and MCP servers per member for embedded `pi`, Claude Code, and Codex, with automatic elevation prompts if a mutating MCP server exceeds the space's current permission tier.
 
 ### 4. Import External Conversations & Topic Handoffs

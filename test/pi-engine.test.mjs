@@ -220,14 +220,14 @@ test('子进程隔离个人和项目资源', async (t) => {
 
 test('指定 skill、默认系统提示、思考档位和图片一起传给模型', async (t) => {
   const { root, turn } = setup(t);
-  const dir = path.join(root, 'sepio-skill');
-  fs.mkdirSync(dir);
-  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: sepio-skill\ndescription: Describe the notebook\n---\nbody');
+  const manager = createExtensionsManager(libraryFixture(t));
+  const { skill } = await manager.installSkill({ id: 'sepio-skill', content: '---\nname: sepio-skill\ndescription: Describe the notebook\n---\nbody' });
+  const { skills } = manager.resolveForMember({ skills: [skill.id] });
   const file = path.join(root, 'pixel.png');
   fs.writeFileSync(file, Buffer.from(png, 'base64'));
   let request;
   const r = await turn([(ctx, opts) => { request = { ctx, opts }; return reply('done'); }], {
-    skills: [dir], system: 'sepio-system-marker', effort: 'high', images: [{ path: file, name: 'pixel.png', type: 'image/png' }],
+    skills, system: 'sepio-system-marker', effort: 'high', images: [{ path: file, name: 'pixel.png', type: 'image/png' }],
   });
   const system = JSON.stringify(request.ctx.messages.filter((m) => m.role === 'system'));
   for (const s of ['sepio-skill', 'Describe the notebook', 'sepio-system-marker', 'read']) assert.ok(system.includes(s), s);

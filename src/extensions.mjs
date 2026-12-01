@@ -6,11 +6,11 @@ import { ACCESS_RANK } from './access.mjs';
 import { atomicWrite, readJsonFile, safeId, webUrl } from './library-store.mjs';
 import { dirs, hasSkill, parseSkillInfo, pluginDirs, skillInfo, scanLocalMcp } from './extension-scan.mjs';
 import { githubFiles, githubLocation, marketplace } from './extension-market.mjs';
+import { expandMcpArg, maskedLaunch, secretMask, sensitiveKey } from '../public/js/library/mcp-launch.js';
 
 const localOnly = () => { throw new Error(tr('本机已有的资源只能停用')); };
 const invalid = () => { throw new Error(tr('工具配置无效')); };
 const modeOf = v => ['readonly','mutating'].includes(v) ? v : invalid();
-const sensitive = key => /key|token|secret|pass|auth|dsn|url|cookie/i.test(key);
 const hint = v => ({ hasSecret: !!v, keyHint: !v ? '' : v.length > 8 ? v.slice(0,4) + '…' + v.slice(-4) : '••••' });
 function removeDir(root, id) {
   const file = path.resolve(root, safeId(id));
@@ -20,6 +20,13 @@ function removeDir(root, id) {
   if (stat.isSymbolicLink()) fs.unlinkSync(file);
   else fs.rmSync(file, { recursive: true, force: true });
 }
+const copyIdentity = stat => [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+function ownsCliLink(link, dir) {
+  const stat = fs.lstatSync(link.path, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return false;
+  if (stat.isSymbolicLink()) return path.resolve(path.dirname(link.path), fs.readlinkSync(link.path)) === dir;
+  return stat.isDirectory() && (!link.method || link.method === 'copy') && (!link.identity || link.identity === copyIdentity(stat));
+}
 function fileParts(file) {
   const parts = file.split('/');
   if (parts.some(s => !/^[\w. -]+$/.test(s) || s === '.' || s.includes('..') || /[. ]$/.test(s)
@@ -28,7 +35,8 @@ function fileParts(file) {
 }
 
 export function createExtensionsManager({
-  dataDir, agentsSkillsDir = process.env.SEPIO_AGENTS_SKILLS_DIR || path.join(os.homedir(), '.agents','skills'),
+  dataDir, managedSkillsDir = path.join(dataDir, 'skills'),
+  agentsSkillsDir = process.env.SEPIO_AGENTS_SKILLS_DIR || path.join(os.homedir(), '.agents','skills'),
   claudeSkillsDir = process.env.SEPIO_CLAUDE_SKILLS_DIR || path.join(os.homedir(), '.claude','skills'),
   claudeConfigDir = process.env.SEPIO_CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),
   claudeJsonPath = process.env.SEPIO_CLAUDE_JSON || path.join(os.homedir(), '.claude.json'),
@@ -43,26 +51,40 @@ export function createExtensionsManager({
   const saveMcp = () => atomicWrite(mcpFile, config);
   if (!fs.existsSync(stateFile)) save();
   if (!fs.existsSync(mcpFile)) saveMcp();
+  const cliRoots = [...new Set([agentsSkillsDir, claudeSkillsDir].map(root => path.resolve(root)))];
+  const installRoots = [path.resolve(managedSkillsDir), path.resolve(agentsSkillsDir)];
   const localOptions = { claudeJsonPath, claudeConfigDir, codexHome };
   const market = marketplace(fetchFn, () => ({
     skills: new Set(listSkills().map(x => x.id)), mcp: new Set(allMcp().keys()),
     roles: new Set(roleLibrary?.listRoles().map(r => r.id)), teams: new Set(roleLibrary?.listTeams().map(r => r.id)),
   }));
 
+  function cliLinksOf(skill, id) {
+    // Older installs lived in the agents directory and recorded only the Claude link.
+    const links = skill.cliLinks ?? (skill.claudeLink ? [{ path: skill.claudeLink, method: skill.linkMethod }] : []);
+    return links.filter(link => cliRoots.some(root => path.join(root, id) === link.path)
+      && link.path !== skill.dir && ownsCliLink(link, skill.dir));
+  }
   function listSkills() {
     const result = [], names = new Set(), ids = new Set();
-    const roots = [agentsSkillsDir, claudeSkillsDir, ...pluginDirs(claudeConfigDir).map(root => path.join(root,'skills'))];
+    const roots = new Set([...installRoots, ...cliRoots, ...pluginDirs(claudeConfigDir).map(root => path.join(root,'skills'))]);
+    const installed = [], local = [];
     for (const root of roots) for (const folder of dirs(root)) {
       let id;
       try { id = safeId(folder); } catch { continue; }
-      const dir = path.resolve(root, folder);
+      const dir = path.resolve(root, folder), tracked = state.installedSkills[id];
+      if (tracked?.dir === dir && installRoots.includes(root)) installed.push({ id, dir, tracked });
+      else local.push({ id, dir });
+    }
+    // Prefer the recorded original when a local alias has the same ID or frontmatter name.
+    for (const { id, dir, tracked } of [...installed, ...local]) {
       if (ids.has(id) || !hasSkill(dir)) continue;
       const info = skillInfo(dir);
       if (names.has(info.name.toLowerCase())) continue;
       ids.add(id); names.add(info.name.toLowerCase());
-      const tracked = state.installedSkills[id];
-      const owned = tracked && path.resolve(tracked.dir) === dir;
-      result.push({ ...(owned && tracked), id, ...info, dir, origin: owned ? 'sepio' : 'local', removable: !!owned, enabled: !state.disabledSkills.includes(id) });
+      const cliLinks = tracked ? cliLinksOf(tracked, id).map(link => link.path) : [];
+      result.push({ ...(tracked && { ...tracked, cliLinks, linkedToCli: cliLinks.length > 0 || cliRoots.includes(path.dirname(dir)) }),
+        id, ...info, dir, origin: tracked ? 'sepio' : 'local', removable: !!tracked, enabled: !state.disabledSkills.includes(id) });
     }
     return result;
   }
@@ -74,9 +96,19 @@ export function createExtensionsManager({
   async function installSkill(input) {
     const repo = input.repo ? githubLocation(input.repo, input.subdir) : null;
     const id = safeId(input.id ?? repo?.id ?? input.name);
+    const { linkToCli = false } = input;
+    if (typeof linkToCli !== 'boolean') invalid();
+    const dir = path.resolve(managedSkillsDir, id);
+    const targets = cliRoots.map(root => path.join(root, id)).filter(target => target !== dir);
+    const conflict = target => new Error(tr('本机已有 {0}，无法创建 Skill 链接', [target]));
     const existing = () => {
       const skills = listSkills();
-      const local = [agentsSkillsDir,claudeSkillsDir].map(root => path.join(root,id)).find(hasSkill);
+      const installed = skills.find(s => s.id === id && s.removable);
+      if (installed) return installed;
+      if (linkToCli) for (const target of targets) {
+        if (fs.lstatSync(target, { throwIfNoEntry: false })) throw conflict(target);
+      }
+      const local = targets.find(hasSkill);
       const name = local ? skillInfo(local).name : input.name || id;
       return skills.find(s => s.id === id || s.name.toLowerCase() === name.toLowerCase());
     };
@@ -87,7 +119,7 @@ export function createExtensionsManager({
     if (input.content !== undefined) files['SKILL.md'] = input.content;
     if (!files['SKILL.md'] && repo) {
       try { files = { ...await githubFiles(fetchFn, repo), ...files }; }
-      catch (e) { if (!known?.template) throw e; }
+      catch (e) { if (!known?.template || e.code === 'ERR_RESOURCE_TOO_LARGE') throw e; }
     }
     files['SKILL.md'] ||= known?.template;
     if (!files['SKILL.md'] || !String(files['SKILL.md']).trim()) invalid();
@@ -99,34 +131,50 @@ export function createExtensionsManager({
     const parsed = parseSkillInfo(String(files['SKILL.md']), id);
     skill = existing() || listSkills().find(s => s.name.toLowerCase() === parsed.name.toLowerCase());
     if (skill) return { alreadyInstalled: true, skill };
-    const dir = path.resolve(agentsSkillsDir, id), link = path.resolve(claudeSkillsDir, id);
-    for (const root of [agentsSkillsDir, claudeSkillsDir]) fs.mkdirSync(root, { recursive: true });
-    if (fs.lstatSync(link, { throwIfNoEntry: false })) invalid();
-    fs.mkdirSync(dir);
-    let linkMethod = 'symlink', ownsLink = false;
+    const cliLinks = [], newParents = [];
+    function makeRoot(root) {
+      if (fs.existsSync(root)) return;
+      const parent = path.dirname(root);
+      if (parent !== root) makeRoot(parent);
+      try { fs.mkdirSync(root); newParents.push(root); }
+      catch (e) { if (e.code !== 'EEXIST' || !fs.statSync(root).isDirectory()) throw e; }
+    }
+    let ownsDir = false;
     try {
+      makeRoot(path.dirname(dir));
+      fs.mkdirSync(dir); ownsDir = true;
       for (const [parts, content] of entries) {
         const file = path.join(dir, ...parts);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, content, { flag: 'wx' });
       }
-      if (dir !== link) {
+      for (const target of linkToCli ? targets : []) {
+        makeRoot(path.dirname(target));
+        const method = process.platform === 'win32' ? 'junction' : 'symlink';
         try {
-          (linkDirFn || fs.symlinkSync)(dir, link, process.platform === 'win32' ? 'junction' : 'dir');
-          ownsLink = true;
-          linkMethod = process.platform === 'win32' ? 'junction' : 'symlink';
+          (linkDirFn || fs.symlinkSync)(dir, target, method === 'junction' ? method : 'dir');
+          cliLinks.push({ path: target, method });
         } catch {
-          fs.mkdirSync(link); ownsLink = true;
-          fs.cpSync(dir, link, { recursive: true }); linkMethod = 'copy';
+          if (fs.lstatSync(target, { throwIfNoEntry: false })) throw conflict(target);
+          fs.mkdirSync(target); // Claim a new directory before copying or adding it to rollback.
+          const link = { path: target, method: 'copy' };
+          cliLinks.push(link);
+          link.identity = copyIdentity(fs.lstatSync(target, { bigint: true }));
+          fs.cpSync(dir, target, { recursive: true, force: false, errorOnExist: true });
         }
       }
-      state.installedSkills[id] = { id, name: skillInfo(dir).name, dir, claudeLink: link, linkMethod,
+      const record = { id, name: skillInfo(dir).name, dir, cliLinks,
         source: String(input.source || known?.sourceUrl || repo?.repo || ''), ...(repo && { repo: repo.repo }), installedAt: Date.now() };
-      save();
+      atomicWrite(stateFile, { ...state, installedSkills: { ...state.installedSkills, [id]: record } });
+      state.installedSkills[id] = record;
     } catch (e) {
-      delete state.installedSkills[id];
-      if (ownsLink) removeDir(claudeSkillsDir, id);
-      removeDir(agentsSkillsDir, id); throw e;
+      for (const link of cliLinks) if (ownsCliLink(link, dir)) removeDir(path.dirname(link.path), id);
+      if (ownsDir) removeDir(managedSkillsDir, id);
+      for (const parent of newParents.reverse()) {
+        try { fs.rmdirSync(parent); }
+        catch (err) { if (!['ENOENT','ENOTEMPTY','EEXIST'].includes(err.code)) throw err; }
+      }
+      throw e;
     }
     return { alreadyInstalled: false, skill: listSkills().find(x => x.id === id) };
   }
@@ -135,10 +183,11 @@ export function createExtensionsManager({
     toggle('disabledSkills', id, enabled); save(); return listSkills().find(s => s.id === id);
   }
   function removeSkill(id) {
-    const skill = state.installedSkills[safeId(id)];
-    if (!skill || path.resolve(skill.dir) !== path.resolve(agentsSkillsDir, id)) localOnly();
-    if (path.resolve(claudeSkillsDir) !== path.resolve(agentsSkillsDir) && skill.claudeLink === path.resolve(claudeSkillsDir, id)) removeDir(claudeSkillsDir, id);
-    removeDir(agentsSkillsDir, id);
+    id = safeId(id);
+    const skill = state.installedSkills[id];
+    if (!skill || !installRoots.some(root => path.join(root, id) === skill.dir)) localOnly();
+    for (const link of cliLinksOf(skill, id)) removeDir(path.dirname(link.path), id);
+    removeDir(path.dirname(skill.dir), id);
     delete state.installedSkills[id]; toggle('disabledSkills', id, true); save(); return { ok: true };
   }
 
@@ -154,7 +203,7 @@ export function createExtensionsManager({
     }
     return result;
   }
-  function values(server, field, masked) {
+  function values(server, field, masked, secretValues) {
     return Object.fromEntries(Object.entries(server[field] || {}).map(([k, stored]) => {
       const encoded = server.origin === 'sepio' && server.secretKeys?.includes(k);
       let v = stored, keyCorrupt = false;
@@ -162,13 +211,22 @@ export function createExtensionsManager({
         try { v = unprotect(stored) || ''; keyCorrupt = !!stored && !v && stored.plain !== ''; }
         catch { v = ''; keyCorrupt = true; }
       }
-      const secret = encoded || sensitive(k) || field === 'headers' || server.origin === 'local';
+      const secret = encoded || sensitiveKey(k) || field === 'headers' || server.origin === 'local';
+      if (secret && typeof v === 'string') secretValues?.push(v);
       if (masked && keyCorrupt) return [k, { hasSecret: false, keyCorrupt: true, keyHint: '' }];
       return [k, masked && secret ? hint(v) : v];
     }));
   }
-  const publicMcp = s => ({ ...s, env: values(s,'env',true), headers: values(s,'headers',true) });
+  function publicMcp(s) {
+    const secretValues = [];
+    const view = { ...s, env: values(s,'env',true,secretValues), headers: values(s,'headers',true,secretValues) };
+    return { ...view, ...maskedLaunch(view, { secretValues }) };
+  }
   const listMcp = () => [...allMcp().values()].map(publicMcp);
+  function sameCommand(a, b) {
+    const args = b.args ?? [];
+    return a.command === b.command && a.args.length === args.length && a.args.every((arg, i) => arg === args[i]);
+  }
   function definition(id, input, old = {}) {
     const known = market.find('mcp', id);
     const v = { ...known, ...old, ...input };
@@ -176,11 +234,21 @@ export function createExtensionsManager({
     const fields = transport === 'stdio' ? { command: v.command, args: v.args ?? [] } : { url: webUrl(v.url) };
     if (transport === 'stdio' ? typeof fields.command !== 'string' || !fields.command.trim() || !Array.isArray(fields.args) || !fields.args.every(a => typeof a === 'string')
         : transport !== 'http' || !fields.url) invalid();
+    const launch = transport === 'stdio' ? [fields.command, ...fields.args] : [v.url];
+    if (old.id && launch.some(s => s.includes(secretMask))) {
+      // The editor only receives masked literals. Restore them for the exact same launcher.
+      const shown = publicMcp({ ...old, origin: 'sepio' });
+      if (transport !== old.transport || !(transport === 'stdio' ? sameCommand(fields, shown) : v.url === shown.url)) {
+        throw new Error(tr('启动配置已更改，请重新填写隐藏的密钥'));
+      }
+      Object.assign(fields, transport === 'stdio' ? { command: old.command, args: old.args } : { url: old.url });
+    }
     const declared = input.secretKeys ?? known?.secretKeys ?? [];
-    const oldArgs = old.args ?? [];
     const sameTarget = old.id && old.transport === transport && (transport === 'stdio'
-      ? old.command === fields.command && Array.isArray(oldArgs) && oldArgs.length === fields.args.length && fields.args.every((arg, i) => arg === oldArgs[i])
+      ? sameCommand(fields, old)
       : new URL(old.url).origin === new URL(fields.url).origin);
+    const secretArgs = input.secretArgs ?? (sameTarget ? old.secretArgs : known?.secretArgs) ?? [];
+    if (!Array.isArray(secretArgs) || !secretArgs.every(i => Number.isInteger(i) && i >= 0 && i < (fields.args?.length ?? 0))) invalid();
     if (!Array.isArray(declared) || !declared.every(k => typeof k === 'string')) invalid();
     const envKeys = known?.envKeys ?? input.envKeys ?? old.envKeys ?? [];
     if (!Array.isArray(envKeys) || !envKeys.every(k => typeof k?.key === 'string')) invalid();
@@ -199,7 +267,7 @@ export function createExtensionsManager({
         else entries[k] = val;
       }
       for (const k of Object.keys(entries)) {
-        if (field === 'headers' || sensitive(k) || envKeys.some(spec => spec.key === k && spec.secret)) secrets.add(k);
+        if (field === 'headers' || sensitiveKey(k) || envKeys.some(spec => spec.key === k && spec.secret)) secrets.add(k);
       }
       maps[field] = entries;
     }
@@ -211,7 +279,7 @@ export function createExtensionsManager({
       }
     }
     return { id, name: String(v.name || id), description: String(v.description ?? known?.summary?.[getLanguage()] ?? ''),
-      mode, transport, ...fields, ...maps, secretKeys: [...secrets],
+      mode, transport, ...fields, ...maps, secretKeys: [...secrets], ...(secretArgs.length && { secretArgs }),
       ...(envKeys.length && { envKeys: envKeys.map(k => ({ key: k.key, required: !!k.required, secret: !!k.secret })) }),
       source: webUrl(v.source || known?.sourceUrl), installedAt: old.installedAt || Date.now() };
   }
@@ -265,7 +333,7 @@ export function createExtensionsManager({
       if (!member.mcp.includes(id) || !s.enabled || (s.mode !== 'readonly' && !['run','full'].includes(access))) continue;
       if (s.mode === 'readonly') readonlyMcp.push(id);
       const env = values(s,'env',false), headers = values(s,'headers',false);
-      const expand = str => str.replace(/\$\{([\w]+)\}/g, (match,k) => Object.hasOwn(env,k) ? env[k] : match);
+      const expand = str => expandMcpArg(str, env);
       mcp[id] = s.transport === 'http' ? { type: 'http', url: s.url, headers: Object.fromEntries(Object.entries(headers).map(([k,v]) => [k,expand(v)])) }
         : { command: s.command, args: s.args.map(expand), env };
     }

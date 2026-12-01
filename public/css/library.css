@@ -1,4 +1,5 @@
 .lib-view { display: flex; flex-direction: column; gap: var(--sp-4); }
+.lib-notice { margin: 0; line-height: 1.6; }
 .lib-view > .set-group + .set-group { margin-top: var(--sp-2); }
 .lib-toolbar, .lib-tags, .lib-actions, .lib-chips, .lib-filters, .lib-search, .lib-row-side {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2);
@@ -71,6 +72,14 @@
   .sub-modal [data-key-row] { grid-template-columns: 1fr; }
 }
 .lib-preview { padding: var(--sp-3); background: var(--panel-2); border-radius: var(--r-md); overflow-wrap: anywhere; }
+.lib-launch { display: grid; gap: var(--sp-1); min-width: 0; margin: var(--sp-2) 0; }
+.lib-launch .label, .lib-access .label { color: var(--muted); font-size: var(--fs-xs); }
+.lib-launch code {
+  display: block; padding: var(--sp-2) var(--sp-3); background: var(--panel-2); border-radius: var(--r-md);
+  font: var(--fs-xs)/1.6 var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.lib-access { display: flex; align-items: center; gap: var(--sp-2); margin: var(--sp-3) 0; }
+.sub-modal [data-launch]:not(:empty) { margin-bottom: var(--sp-4); }
 .lib-source {
   display: inline-flex; align-items: center; gap: var(--sp-1); margin-left: auto;
   color: var(--muted); font-size: var(--fs-xs); white-space: nowrap;

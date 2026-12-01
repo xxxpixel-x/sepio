@@ -1,5 +1,5 @@
 import { $, $$, esc, tr } from '../util.js';
-import { checks, choice, field, formDialog, input, installItem, lib, options, value } from './shared.js';
+import { checks, choice, field, formDialog, input, installItem, lib, local, options, value } from './shared.js';
 
 export function mountControls(root, members, tools) {
   for (const row of $$('[data-mounts]',root)) {
@@ -22,7 +22,7 @@ async function prepare(rows) {
   if (missing.length) {
     const available = missing.filter(x => x.item);
     const action = await choice(tr('这张卡推荐的 {0} 个工具还没装',[missing.length]),
-      '<ul>' + missing.map(x => '<li>' + esc(x.item?.name || x.id) + '</li>').join('') + '</ul>',
+      '<ul>' + missing.map(x => '<li>' + esc(local(x.item?.name) || x.id) + '</li>').join('') + '</ul>',
       [...(available.length ? [['install',tr('一键安装')]] : []), ['skip',tr('跳过')]]);
     if (!action) return null;
     if (action === 'install') {

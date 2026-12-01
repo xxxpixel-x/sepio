@@ -90,6 +90,11 @@ test('Claude leaves ambiguous normalized IDs out of preapprovals and keeps unatt
 
 test('Codex mounts writable servers only in full access across app-server and exec', async t => {
   const home = tempDir(), previous = process.env.SEPIO_CODEX_HOME;
+  const library = libraryFixture(t), previousSkillsDir = process.env.SEPIO_AGENTS_SKILLS_DIR;
+  const manager = createExtensionsManager(library);
+  await manager.installSkill({ id:'unselected', content:'Personal CLI link', linkToCli:true });
+  process.env.SEPIO_AGENTS_SKILLS_DIR = library.agentsSkillsDir;
+  t.after(() => { if (previousSkillsDir === undefined) delete process.env.SEPIO_AGENTS_SKILLS_DIR; else process.env.SEPIO_AGENTS_SKILLS_DIR = previousSkillsDir; });
   process.env.SEPIO_CODEX_HOME = home;
   t.after(() => { if (previous === undefined) delete process.env.SEPIO_CODEX_HOME; else process.env.SEPIO_CODEX_HOME = previous; });
   fs.writeFileSync(path.join(home, 'config.toml'), '[mcp_servers.git]\ncommand="personal"\n');
@@ -104,6 +109,7 @@ test('Codex mounts writable servers only in full access across app-server and ex
       ...(ask && { onApproval(req) { asked.push(req); return { allow: asked.length === 2 }; } }) });
     const { args, replies } = JSON.parse(result.text);
     assert.equal(args.includes('app-server'), ask);
+    assert.match(args.find(s => s.startsWith('skills.config=')), /unselected.*enabled=false/);
     const servers = args.find(s => s.startsWith('mcp_servers='));
     assert.ok(servers.includes('docs={enabled=true,command="reader"}'));
     assert.equal(servers.includes('git={enabled=true,command="writer"}'), access === 'full');

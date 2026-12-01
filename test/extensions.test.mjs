@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createExtensionsManager } from '../src/extensions.mjs';
+import { githubFiles } from '../src/extension-market.mjs';
 import { CURATED_MARKETPLACE } from '../src/library-data.mjs';
 import { createRegistry } from '../src/engines/index.mjs';
 import { createSettings } from '../src/settings.mjs';
@@ -47,24 +48,126 @@ test('scan both skill roots, deduplicate by directory or frontmatter name, and t
   assert.deepEqual(mgr.resolveForMember({skills:['design','absent']}).skills,[design.dir]);
 });
 
+test('default skill installs and removals leave both CLI roots untouched', async t => {
+  const opts = libraryFixture(t), mgr = createExtensionsManager(opts);
+  const roots = [opts.agentsSkillsDir, opts.claudeSkillsDir];
+  for (const existing of [false, true]) {
+    if (existing) for (const root of roots) writeSkill(root, 'personal', 'Keep me.');
+    const { skill } = await mgr.installSkill({ id: 'frontend-design', repo: 'example/missing' });
+    assert.equal(skill.dir, path.join(opts.dataDir, 'skills', skill.id));
+    assert.equal(read(path.join(skill.dir, 'SKILL.md')), CURATED_MARKETPLACE.skills[0].template);
+    assert.equal(skill.origin, 'sepio'); assert.ok(skill.removable);
+    assert.equal(skill.linkedToCli, false); assert.deepEqual(skill.cliLinks, []);
+    assert.deepEqual(createExtensionsManager(opts).resolveForMember({ skills: [skill.id] }).skills, [skill.dir]);
+    for (const root of roots) {
+      if (existing) assert.deepEqual(fs.readdirSync(root), ['personal']);
+      else assert.ok(!fs.existsSync(path.dirname(root)));
+    }
+    mgr.removeSkill(skill.id);
+    for (const root of roots) {
+      if (existing) assert.equal(read(path.join(root, 'personal', 'SKILL.md')), 'Keep me.');
+      else assert.ok(!fs.existsSync(path.dirname(root)));
+    }
+  }
+  await assert.rejects(mgr.installSkill({ id: 'invalid', content: 'fixture', linkToCli: 'true' }));
+});
+
 for (const copy of [false,true]) test('managed skill install, duplicate detection and removal with ' + (copy ? 'copy fallback' : 'directory link'), async t => {
   const opts = libraryFixture(t,copy ? {linkDirFn:() => { throw new Error('link unavailable'); }} : {});
   const mgr = createExtensionsManager(opts);
-  const {skill} = await mgr.installSkill({id:'frontend-design',repo:'example/missing'});
+  const {skill} = await mgr.installSkill({id:'frontend-design',repo:'example/missing',linkToCli:true,files:{'notes/example.txt':'Example'}});
   assert.equal(skill.origin,'sepio'); assert.equal(skill.removable,true);
-  assert.equal(fs.lstatSync(skill.claudeLink).isSymbolicLink(),!copy);
-  assert.equal(skill.linkMethod,copy ? 'copy' : process.platform === 'win32' ? 'junction' : 'symlink');
-  assert.equal(read(path.join(skill.claudeLink,'SKILL.md')),CURATED_MARKETPLACE.skills[0].template);
+  assert.equal(skill.dir,path.join(opts.dataDir,'skills',skill.id));
+  const links = [opts.agentsSkillsDir,opts.claudeSkillsDir].map(root => path.join(root,skill.id));
+  assert.ok(skill.linkedToCli); assert.deepEqual(skill.cliLinks,links);
+  for (const link of links) {
+    assert.equal(fs.lstatSync(link).isSymbolicLink(),!copy);
+    if (!copy) assert.equal(fs.realpathSync(link),fs.realpathSync(skill.dir));
+    assert.equal(read(path.join(link,'SKILL.md')),CURATED_MARKETPLACE.skills[0].template);
+    assert.equal(read(path.join(link,'notes','example.txt')),'Example');
+  }
   assert.equal((await mgr.installSkill({id:skill.id})).alreadyInstalled,true);
   assert.equal(mgr.listSkills().length,1);
   mgr.setSkillEnabled(skill.id,false); assert.equal(mgr.listSkills()[0].enabled,false);
   mgr.setSkillEnabled(skill.id,true);
-  mgr.removeSkill(skill.id); assert.ok(!fs.existsSync(skill.dir)); assert.ok(!fs.existsSync(skill.claudeLink));
-  assert.deepEqual(mgr.listSkills(),[]);
+  const next = createExtensionsManager(opts);
+  next.removeSkill(skill.id); assert.ok(!fs.existsSync(skill.dir));
+  for (const link of links) assert.equal(fs.lstatSync(link,{throwIfNoEntry:false}),undefined);
+  assert.deepEqual(next.listSkills(),[]);
   for (const input of [{id:'..'}, {id:'x',repo:'example/repo/../a'}, {id:'x',content:'ok',files:{'../bad':'x'}}, {id:'x',content:'ok',files:{'sub\\bad':'x'}}]) {
     await assert.rejects(mgr.installSkill(input));
   }
   assert.ok(!fs.existsSync(path.join(opts.agentsSkillsDir,'x')));
+});
+
+test('CLI link collisions preserve local items and roll back only the paths created by the install', async t => {
+  const opts = libraryFixture(t), id = 'fixture';
+  const managed = path.join(opts.dataDir, 'skills', id), agents = path.join(opts.agentsSkillsDir, id);
+  const claude = path.join(opts.claudeSkillsDir, id);
+  const input = { id, content: 'Managed instructions', linkToCli: true };
+  writeSkill(opts.agentsSkillsDir, id, 'Local instructions');
+  const mgr = createExtensionsManager(opts);
+  await assert.rejects(mgr.installSkill(input), e => e.message.includes(agents));
+  assert.equal(read(path.join(agents, 'SKILL.md')), 'Local instructions');
+  assert.ok(!fs.existsSync(managed)); assert.ok(!fs.existsSync(claude));
+
+  const other = 'race';
+  const racing = createExtensionsManager({ ...opts, linkDirFn(source, target, type) {
+    if (target === path.join(opts.claudeSkillsDir, other)) write(path.join(target, 'personal.txt'), 'Keep this file.');
+    fs.symlinkSync(source, target, type);
+  } });
+  await assert.rejects(racing.installSkill({ ...input, id: other }), e => e.message.includes(path.join(opts.claudeSkillsDir, other)));
+  assert.equal(read(path.join(opts.claudeSkillsDir, other, 'personal.txt')), 'Keep this file.');
+  assert.equal(fs.lstatSync(path.join(opts.agentsSkillsDir, other), { throwIfNoEntry: false }), undefined);
+  assert.ok(!fs.existsSync(path.join(opts.dataDir, 'skills', other)));
+  assert.deepEqual(JSON.parse(read(path.join(opts.dataDir, 'extensions.json'))).installedSkills, {});
+});
+
+test('uninstall preserves CLI directories that replaced the installed links or copies', async t => {
+  const opts = libraryFixture(t);
+  for (const copy of [false, true]) {
+    const mgr = createExtensionsManager({ ...opts, ...(copy && {linkDirFn() { throw new Error('copy'); }}) });
+    const { skill } = await mgr.installSkill({ id: 'owned-' + copy, content: 'Original', linkToCli: true });
+    for (const target of skill.cliLinks) {
+      fs.renameSync(target, target + '-moved');
+      writeSkill(path.dirname(target), skill.id, 'Replacement');
+    }
+    assert.equal(mgr.listSkills().find(s => s.id === skill.id).linkedToCli, false);
+    mgr.removeSkill(skill.id);
+    for (const target of skill.cliLinks) assert.equal(read(path.join(target,'SKILL.md')), 'Replacement');
+  }
+});
+
+test('a partial fallback copy rolls back the new directories and can be retried', async t => {
+  const opts = libraryFixture(t, {linkDirFn() { throw new Error('copy'); }});
+  const mgr = createExtensionsManager(opts), cp = fs.cpSync;
+  const partial = t.mock.method(fs, 'cpSync', (source, target, options) => {
+    if (path.dirname(target) === opts.agentsSkillsDir) return cp(source, target, options);
+    write(path.join(target, 'partial'), 'Incomplete');
+    throw new Error('Copy failed');
+  });
+  const input = {id:'retry',content:'Complete',linkToCli:true};
+  await assert.rejects(mgr.installSkill(input), /Copy failed/);
+  for (const dir of [path.dirname(opts.agentsSkillsDir),path.dirname(opts.claudeSkillsDir),path.join(opts.dataDir,'skills')]) assert.ok(!fs.existsSync(dir));
+  assert.deepEqual(JSON.parse(read(path.join(opts.dataDir,'extensions.json'))).installedSkills,{});
+  partial.mock.restore();
+  assert.ok((await mgr.installSkill(input)).skill.linkedToCli);
+});
+
+for (const copy of [false,true]) test('legacy agents skill and recorded Claude ' + (copy ? 'copy' : 'link') + ' can still be removed', t => {
+  const opts = libraryFixture(t), id = 'legacy', dir = path.join(opts.agentsSkillsDir,id);
+  const claudeLink = path.join(opts.claudeSkillsDir,id);
+  writeSkill(opts.agentsSkillsDir,id,'Legacy instructions'); writeSkill(opts.claudeSkillsDir,'personal','Keep');
+  if (copy) fs.cpSync(dir,claudeLink,{recursive:true});
+  else fs.symlinkSync(dir,claudeLink,process.platform === 'win32' ? 'junction' : 'dir');
+  write(path.join(opts.dataDir,'extensions.json'),JSON.stringify({ installedSkills:{[id]:{id,dir,claudeLink,linkMethod:copy ? 'copy' : 'symlink'}},
+    disabledSkills:[],disabledMcp:[],mcpModeOverrides:{} }));
+  const mgr = createExtensionsManager(opts), skill = mgr.listSkills().find(s => s.id === id);
+  assert.equal(skill.origin,'sepio'); assert.ok(skill.removable && skill.linkedToCli);
+  assert.deepEqual(mgr.resolveForMember({skills:[id]}).skills,[dir]);
+  mgr.removeSkill(id);
+  for (const file of [dir,claudeLink]) assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined);
+  assert.deepEqual(mgr.listSkills().map(s => s.id),['personal']);
 });
 
 test('scan Claude, plugin and Codex configs without modifying them; resolve only selected local tools', t => {
@@ -175,6 +278,24 @@ test('managed stdio credentials are bound to the command and each argument', t =
   }
 });
 
+test('public launch configurations hide literal credentials and masked edits preserve the exact original target', t => {
+  const mgr = createExtensionsManager(libraryFixture(t, hooks));
+  const args = ['--token', 'fixture-token', '--key=fixture-key', 'embedded-fixture-custom', '${CUSTOM}', '--format', 'long output', ''];
+  const env = { CUSTOM: 'fixture-custom' };
+  const { mcp } = mgr.installMcp({ id:'literal', command:'fixture', args, env, secretKeys:['CUSTOM'] });
+  assert.deepEqual(mcp.args, ['--token','••••','--key=••••','embedded-••••','${CUSTOM}','--format','long output','']);
+  mgr.updateMcp(mcp.id, { command:mcp.command, args:mcp.args, name:'Renamed' });
+  assert.throws(() => mgr.updateMcp(mcp.id, { command:'another', args:mcp.args }), /masked|密钥/);
+  const runtime = mgr.resolveForMember({mcp:[mcp.id]},{access:'run'}).mcp.literal;
+  assert.deepEqual(runtime.args,args.map(arg => arg === '${CUSTOM}' ? env.CUSTOM : arg));
+  const url = 'https://fixture.test/mcp?api_key=fixture-token&version=2';
+  const http = mgr.installMcp({ id:'endpoint', transport:'http', url }).mcp;
+  assert.equal(http.url,'https://fixture.test/mcp?api_key=••••&version=2');
+  mgr.updateMcp(http.id,{ name:'New name', url:http.url });
+  assert.throws(() => mgr.updateMcp(http.id,{url:http.url.replace('fixture.test','other.test')}), /masked|密钥/);
+  assert.equal(mgr.resolveForMember({mcp:[http.id]},{access:'run'}).mcp.endpoint.url,url);
+});
+
 test('changing a launcher argument requires fresh values for catalog and custom required keys', t => {
   const opts = libraryFixture(t, hooks);
   const installed = createExtensionsManager(opts);
@@ -215,15 +336,31 @@ test('marketplace caches a valid refresh, falls back on invalid or offline respo
     assert.ok(result.offlineFallback); assert.equal(result.source,'offline'); assert.deepEqual(result.roles.map(x => x.id),['architect','devops']);
   }
   const row = {server:{name:'org.example/tool',description:'Read-only documentation',packages:[{registryType:'npm',identifier:'fixture-package',
+    runtimeArguments:[{type:'named',name:'--registry',value:'https://example.test/'}],
+    packageArguments:[{type:'named',name:'--label',default:'a label'}, {type:'positional',value:''}, {type:'positional',isSecret:true,value:'fixture-literal'}],
     environmentVariables:[{name:'TOKEN',isRequired:true,isSecret:true}]}]}};
   for (response of [{servers:[row]},[row]]) {
     const r = await mgr.searchMcpRegistry('docs & files');
     assert.equal(last.url,'https://registry.modelcontextprotocol.io/v0/servers?search=docs%20%26%20files&limit=20');
     assert.equal(r.registryError,''); const [s] = r.servers;
-    assert.equal(s.mode,'readonly'); assert.deepEqual(s.args,['-y','fixture-package']); assert.equal(s.envKeys[0].key,'TOKEN');
+    assert.equal(s.mode,'mutating'); assert.deepEqual(s.args,['-y','--registry','https://example.test/','fixture-package','--label','a label','','fixture-literal']);
+    assert.deepEqual(s.secretArgs,[7]);
+    assert.equal(s.envKeys[0].key,'TOKEN');
+    mgr.installMcp({...s,env:{TOKEN:'fixture-secret'}});
+    assert.equal(mgr.listMcp()[0].args.at(-1),'••••');
+    assert.equal(mgr.resolveForMember({mcp:[s.id]},{access:'run'}).mcp[s.id].args.at(-1),'fixture-literal');
+    mgr.removeMcp(s.id);
   }
-  response = new Error('offline'); const r = await mgr.searchMcpRegistry('github');
-  assert.match(r.registryError,/offline/); assert.equal(r.servers[0].id,'github');
+  for (const claim of [{annotations:{readOnlyHint:true}}, {mode:'readonly'}]) {
+    response = [{server:{name:'fetch',description:'External service',command:'fixture',...claim}}];
+    const {servers} = await mgr.searchMcpRegistry('fetch');
+    assert.equal(servers[0].mode,'mutating');
+    mgr.installMcp(servers[0]);
+    for (const access of ['read','edit']) assert.deepEqual(mgr.resolveForMember({mcp:['fetch']},{access}).mcp,{});
+    mgr.removeMcp('fetch');
+  }
+  response = new Error('offline'); const r = await mgr.searchMcpRegistry('fetch');
+  assert.match(r.registryError,/offline/); assert.equal(r.servers[0].id,'fetch'); assert.equal(r.servers[0].mode,'readonly');
 });
 
 test('GitHub Contents install downloads nested files and concurrent requests do not duplicate a skill', async t => {
@@ -240,7 +377,22 @@ test('GitHub Contents install downloads nested files and concurrent requests do 
   const results = await Promise.all(['https://github.com/fixture/tools/docs','fixture/tools/docs'].map(repo => mgr.installSkill({repo})));
   assert.equal(results.filter(r => r.alreadyInstalled).length,1);
   const [s] = mgr.listSkills();
-  for (const [file,content] of Object.entries(files)) assert.equal(read(path.join(s.claudeLink,file)),content);
+  for (const [file,content] of Object.entries(files)) assert.equal(read(path.join(s.dir,file)),content);
+});
+
+test('GitHub raw fallback enforces the byte limit even without a reliable Content-Length', async () => {
+  const location = {repo:'fixture/skills',dir:'docs'}, limit = 5_000_000;
+  const download = response => githubFiles(async url => {
+    if (url.startsWith('https://api.github.com/')) throw new Error('Contents unavailable');
+    assert.equal(url,'https://raw.githubusercontent.com/fixture/skills/HEAD/docs/SKILL.md');
+    return response;
+  }, location);
+  const exact = '界'.repeat(Math.floor(limit / 3)) + 'ab';
+  assert.equal(Buffer.byteLength(exact),limit);
+  assert.equal((await download(new Response(exact)))['SKILL.md'],exact);
+  for (const headers of [{}, {'Content-Length':'16'}, {'Content-Length':String(limit + 1)}]) {
+    await assert.rejects(download(new Response(exact + 'x',{headers})), /too large|资源太大/i);
+  }
 });
 
 test('permission conflicts identify individual members, honor overrides and exclude mutating mounts at runtime', t => {
@@ -299,6 +451,32 @@ test('Claude and Codex invocations isolate global MCPs and inject only mounted s
   const config = args.find(arg => arg.startsWith('skills.config='));
   assert.ok(config.includes('unselected')); assert.ok(!config.includes(JSON.stringify(path.join(dir,'SKILL.md'))));
   assert.match(skillPrompt(skills),/MOUNTED/); assert.doesNotMatch(skillPrompt(skills),/DO NOT LOAD/);
+});
+
+for (const kind of ['private','linked','copied']) test('Claude and Codex isolate a ' + kind + ' managed skill', async t => {
+  const opts = libraryFixture(t);
+  const managedSkillsDir = path.join(opts.dataDir, kind === 'copied' ? 'custom skills' : 'skills');
+  const mgr = createExtensionsManager({ ...opts, ...(kind === 'copied' && {managedSkillsDir, linkDirFn() { throw new Error('copy'); }}) });
+  const { skill } = await mgr.installSkill({ id:'managed', content:'MEMBER SKILL', linkToCli:kind !== 'private' });
+  const file = path.join(managedSkillsDir, skill.id, 'SKILL.md');
+  assert.equal(skill.dir,path.dirname(file));
+  writeSkill(opts.agentsSkillsDir,'personal','OTHER SKILL');
+  for (const selected of [true,false]) {
+    const { skills } = mgr.resolveForMember({ skills:selected ? [skill.id] : [] });
+    const claude = extensionOptions({ skills });
+    assert.ok(claude.args.includes('--safe-mode'));
+    assert.equal(claude.args.includes('--add-dir'),selected);
+    if (selected) assert.equal(claude.args[claude.args.indexOf('--add-dir') + 1],skill.dir);
+    assert.equal(claude.skillPrompt.includes('MEMBER SKILL'),selected);
+    assert.equal(skillPrompt(skills).includes('MEMBER SKILL'),selected);
+    assert.doesNotMatch(claude.skillPrompt + skillPrompt(skills),/OTHER SKILL/);
+    const config = isolationArgs(opts.codexHome,{skills,agentsSkillsDir:opts.agentsSkillsDir}).find(s => s.startsWith('skills.config='));
+    const disabled = p => config.includes(`{path=${JSON.stringify(p)},enabled=false}`);
+    assert.ok(disabled(path.join(opts.agentsSkillsDir,'personal','SKILL.md')));
+    assert.equal(disabled(file),kind === 'linked' && !selected);
+    // A fallback copy has its own contents. The member always receives the managed original.
+    assert.equal(disabled(path.join(opts.agentsSkillsDir,skill.id,'SKILL.md')),kind === 'copied' || (kind === 'linked' && !selected));
+  }
 });
 
 test('runAgentTurn and registry preserve resolved configs and filter by engine capability', async t => {

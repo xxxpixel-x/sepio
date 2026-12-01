@@ -482,6 +482,143 @@ test('待议卡随条目当前状态决定能否改判，找不到条目时仍�
   assert.doesNotMatch(tasks.decisionHtml({ ...card, decision: { type: 'idea', memoryId: 'rejected' } }), /decision-redo/);
 });
 
+function libraryFormFixture(t, fields = {}) {
+  const form = new Element();
+  form.elements = { namedItem(name) { return this[name]; } };
+  for (const [key, value] of Object.entries(fields)) form.elements[key] = { value };
+  const preview = new Element();
+  form.querySelector = s => s === '[data-launch]' ? preview : new Element();
+  const dialog = new Element(), save = new Element(), alert = new Element();
+  dialog.querySelector = s => ({ form, '[type=submit]': save, '[role=alert]': alert, '[data-cancel]': new Element() })[s];
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = choice => { dialog.returnValue = choice; dialog.open = false; dialog.dispatchEvent(new Event('close')); };
+  dialog.remove = () => {};
+  t.mock.method(document, 'createElement', () => dialog);
+  const body = document.body;
+  document.body = { append() {} };
+  t.after(() => { document.body = body; });
+  return { form, dialog, save, alert, preview, submit: () => form.onsubmit({ preventDefault() {} }) };
+}
+
+test('无环境变量的 MCP 也先确认完整 argv、权限和来源，取消不会发起安装', async t => {
+  const { installItem } = await import('../public/js/library/shared.js');
+  const { esc } = await import('../public/js/util.js');
+  const { dialog, submit } = libraryFormFixture(t);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, req) => { calls.push([url, JSON.parse(req.body)]); return Response.json({}); });
+  const args = ['-y', '--registry', 'https://fixture.test/', 'fixture-package', '', 'line\nwith "quotes"', '${REGION}', '${TOKEN}', '--key=fixture-inline'];
+  const item = { id:'tool', name:'Fixture', mode:'mutating', transport:'stdio', command:'fixture runner', args, envKeys:[],
+    sourceUrl:'https://fixture.test/source', env:{REGION:'a b',TOKEN:'fixture-credential'} };
+  const expected = ['fixture runner', ...args.slice(0,6), 'a b', '${TOKEN}', '--key=••••'];
+  let installing = installItem('mcp', item);
+  assert.ok(dialog.open); assert.deepEqual(calls,[]);
+  assert.ok(dialog.innerHTML.includes(esc(JSON.stringify(expected))));
+  assert.match(dialog.innerHTML,/会改东西/); assert.match(dialog.innerHTML,/href="https:\/\/fixture.test\/source"/);
+  assert.doesNotMatch(dialog.innerHTML,/fixture-credential|fixture-inline/);
+  dialog.close(); assert.equal(await installing,null); assert.deepEqual(calls,[]);
+  installing = installItem('mcp', item);
+  await submit(); await installing;
+  assert.equal(calls[0][0],'/api/library/mcp/install');
+  assert.deepEqual(calls[0][1].args,args); assert.equal(calls[0][1].mode,'mutating');
+});
+
+test('MCP 确认框实时展开普通参数，隐藏密钥，区分必填环境变量和可选请求头', async t => {
+  const { installItem } = await import('../public/js/library/shared.js');
+  const { dialog, form, preview, submit } = libraryFormFixture(t, { v0:'', v1:'', v2:'' });
+  const posts = [];
+  t.mock.method(globalThis, 'fetch', async (_url, req) => { posts.push(JSON.parse(req.body)); return Response.json({}); });
+  const fields = [{key:'REGION',required:true}, {key:'CREDENTIAL',secret:true}, {key:'X-Fixture',header:true}];
+  const item = {id:'docs',name:'Docs',mode:'readonly',transport:'stdio',command:'reader',args:['--region=${REGION}','${CREDENTIAL}'],envKeys:fields};
+  let installing = installItem('mcp',item);
+  assert.match(dialog.innerHTML,/环境变量 · REGION · 必填/); assert.match(dialog.innerHTML,/请求头 · X-Fixture · 可选/);
+  assert.match(dialog.innerHTML,/name="v0"[^>]*required/); assert.match(dialog.innerHTML,/name="v2"[^>]*type="password"/);
+  assert.match(dialog.innerHTML,/只读/);
+  form.elements.v0.value = 'region 2'; form.elements.v1.value = 'fictional-private'; form.elements.v2.value = 'private-header';
+  form.oninput();
+  assert.match(preview.innerHTML,/--region=region 2/); assert.match(preview.innerHTML,/\$\{CREDENTIAL\}/);
+  assert.doesNotMatch(preview.innerHTML,/fictional-private|private-header/);
+  await submit(); await installing;
+  assert.deepEqual(posts[0].env,{REGION:'region 2',CREDENTIAL:'fictional-private'});
+  assert.deepEqual(posts[0].headers,{'X-Fixture':'private-header'}); assert.deepEqual(posts[0].args,item.args);
+  const url = 'https://fixture.test/path?token=inline-secret&view=full';
+  installing = installItem('mcp',{...item,transport:'http',url});
+  assert.match(dialog.innerHTML,/https:\/\/fixture.test\/path\?token=••••&amp;view=full/);
+  assert.doesNotMatch(dialog.innerHTML,/inline-secret/);
+  await submit(); await installing;
+  assert.equal(posts[1].url,url);
+});
+
+test('GitHub 与集市 Skill 默认只装到 Sepio，显式勾选才请求本机链接', async t => {
+  const { githubDialog, installItem } = await import('../public/js/library/shared.js');
+  const { dialog, form, submit } = libraryFormFixture(t,{repo:'org/skills/docs'});
+  const posts = [];
+  t.mock.method(globalThis, 'fetch', async (url, req) => { assert.equal(url,'/api/library/skills/install'); posts.push(JSON.parse(req.body)); return Response.json({}); });
+  const item = { id:'docs',name:'Docs',installType:'github',repo:'fixture/skills',subdir:'docs' };
+  for (const open of [githubDialog, () => installItem('skills', item)]) for (const linkToCli of [false,true]) {
+    const before = posts.length, installing = open();
+    assert.ok(dialog.open); assert.equal(posts.length,before);
+    const checkbox = dialog.innerHTML.match(/<input[^>]*name="linkToCli"[^>]*>/)[0];
+    assert.match(checkbox,/type="checkbox"/); assert.doesNotMatch(checkbox,/\bchecked\b/);
+    assert.match(dialog.innerHTML,/~\/.agents\/skills 与 ~\/.claude\/skills/);
+    form.elements.linkToCli = { checked:linkToCli };
+    await submit(); await installing;
+    assert.deepEqual(posts.at(-1),open === githubDialog ? {repo:'org/skills/docs',linkToCli} : {id:item.id,repo:item.repo,subdir:item.subdir,linkToCli});
+  }
+});
+
+for (const team of [false,true]) test((team ? '团队' : '角色卡') + '的一键安装逐项确认 Skill 链接和无密钥 MCP', async t => {
+  const { chooseMembers } = await import('../public/js/library/member-tools.js');
+  const { dialog, form, submit } = libraryFormFixture(t);
+  const skill = { id:'notes', name:'Notebook' };
+  const server = { id:'reader', name:'Reader', transport:'stdio', command:'uvx', args:['fixture-reader'], mode:'readonly', envKeys:[] };
+  const member = { name:'Fixture', skills:[skill.id], mcp:[server.id] };
+  const row = team ? { id:'sample', members:[member] } : { id:'sample', recommendedSkills:[skill], recommendedMcp:[server] };
+  const tools = { skills:[], mcp:[] }, installed = [];
+  t.mock.method(globalThis,'fetch',async (url,req) => {
+    const route = url.slice('/api/library/'.length);
+    if (route === (team ? 'teams' : 'roles')) return Response.json([row]);
+    if (route === 'extensions') return Response.json(tools);
+    if (route === 'marketplace') return Response.json({skills:[skill],mcp:[server]});
+    if (route === 'roles/sample/resolve') return Response.json(member);
+    const group = route.split('/')[0], body = JSON.parse(req.body);
+    installed.push({group,body}); tools[group].push({id:body.id,enabled:true});
+    return Response.json({});
+  });
+  const choosing = chooseMembers(team, [], row.id);
+  await settle();
+  assert.match(dialog.innerHTML,/一键安装/); dialog.close('install');
+  await settle();
+  assert.match(dialog.innerHTML,/name="linkToCli"/); assert.deepEqual(installed,[]);
+  form.elements.linkToCli = { checked:team };
+  await submit(); await settle();
+  assert.deepEqual(installed,[{group:'skills',body:{id:skill.id,linkToCli:team}}]);
+  assert.match(dialog.innerHTML,/uvx.*fixture-reader/); assert.match(dialog.innerHTML,/只读/);
+  await submit();
+  const chosen = await choosing;
+  assert.deepEqual(installed.map(x => x.group),['skills','mcp']);
+  assert.deepEqual(chosen.members[0].skills,[skill.id]); assert.deepEqual(chosen.members[0].mcp,[server.id]);
+});
+
+test('资源库与集市提示跨空间保留，已安装卡片展示本机链接及脱敏启动摘要', async t => {
+  await import('../public/js/library/extensions.js');
+  await import('../public/js/library/marketplace.js');
+  const { list } = await import('../public/js/slots.js');
+  const skills = [false,true].map(linkedToCli => ({id:'skill-' + linkedToCli,name:'Skill',removable:true,linkedToCli}));
+  const mcp = [{id:'server',name:'Server',transport:'stdio',command:'reader',args:['--token','private-card','--all']}];
+  t.mock.method(globalThis, 'fetch', async url => Response.json(url.endsWith('/extensions') ? {skills,mcp} : {roles:[],teams:[],skills:[],mcp:[]}));
+  for (const id of ['extensions','marketplace']) {
+    const page = new Element();
+    list('library').find(p => p.id === id).render(page);
+    await settle();
+    assert.match(page.innerHTML,/全局资源，所有空间都可以选用。删除空间后，这些资源仍会保留/);
+    assert.match(page.innerHTML,/默认只存放在 Sepio 数据目录中，安装时勾选后才会链接到本机 CLI/);
+    if (id === 'extensions') {
+      assert.equal(page.innerHTML.match(/已链接到本机 CLI/g).length,1);
+      assert.match(page.innerHTML,/reader.*--token.*••••.*--all/); assert.doesNotMatch(page.innerHTML,/private-card/);
+    }
+  }
+});
+
 test('编辑 MCP 换包时普通值照旧带上、密钥要重填，必填错误留在原来的表单', async t => {
   await import('../public/js/library/extensions.js');
   const { list } = await import('../public/js/slots.js');
@@ -494,23 +631,9 @@ test('编辑 MCP 换包时普通值照旧带上、密钥要重填，必填错误
     patches.push(patch);
     return patch.env.CUSTOM ? Response.json({}) : Response.json({ error: '请填写 CUSTOM' }, { status: 400 });
   });
-  const form = new Element();
-  form.elements = { namedItem(name) { return this[name]; } };
-  for (const [key, value] of Object.entries({ ...server, args: '-y\nfixture-new', var0: '', var1: 'plain-fixture' })) {
-    form.elements[key] = { value };
-  }
+  const { form, dialog, save, alert, preview, submit } = libraryFormFixture(t, { ...server, args: '-y\nfixture-new', var0: '', var1: 'plain-fixture' });
   form.elements.args.defaultValue = server.args.join('\n');
   form.elements.clear0 = form.elements.clear1 = { checked: false };
-  form.querySelector = () => new Element();
-  const dialog = new Element(), save = new Element(), alert = new Element();
-  dialog.querySelector = s => ({ form, '[type=submit]': save, '[role=alert]': alert, '[data-cancel]': new Element() })[s];
-  dialog.showModal = () => { dialog.open = true; };
-  dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event('close')); };
-  dialog.remove = () => {};
-  t.mock.method(document, 'createElement', () => dialog);
-  const body = document.body;
-  document.body = { append() {} };
-  t.after(() => { document.body = body; });
 
   const page = new Element();
   list('library').find(p => p.id === 'extensions').render(page);
@@ -518,7 +641,7 @@ test('编辑 MCP 换包时普通值照旧带上、密钥要重填，必填错误
   const button = { dataset: { lib: 'edit', id: server.id }, closest() { return this; } };
   const editing = page.onclick({ target: button });
   assert.match(dialog.innerHTML, /name="var1" value="plain-fixture"/);
-  const submit = () => form.onsubmit({ preventDefault() {} });
+  assert.match(preview.innerHTML,/npx.*-y.*fixture-new/);
   await submit();
   assert.ok(dialog.open);
   assert.equal(alert.textContent, '请填写 CUSTOM');
@@ -528,6 +651,7 @@ test('编辑 MCP 换包时普通值照旧带上、密钥要重填，必填错误
   assert.deepEqual(patches[0].secretKeys, []);
   assert.deepEqual(patches[0].args, ['-y', 'fixture-new']);
   form.elements.var0.value = 'fictional replacement';
+  form.oninput(); assert.doesNotMatch(preview.innerHTML,/fictional replacement/);
   await submit();
   await editing;
   assert.equal(dialog.open, false);
