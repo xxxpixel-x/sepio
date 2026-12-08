@@ -6,8 +6,8 @@ import { registerHooks } from 'node:module';
 import { QUOTA_WARN } from '../src/usage.mjs';
 import { en, t } from '../public/i18n.js';
 import { AUTO_HANDOFF_PRESETS, MEMORY_FILTERS, MEMORY_FILTER_LABELS, MEMORY_TYPE_LABELS, computeBreakdownRows,
-  countMemoryFilters, filterMemoryEntries, formatActionSummary, formatCountCompact, formatHandoffReason,
-  formatMemoryOrigin, formatMemorySources, handoffButtonState, matchesMemoryFilter, normalizeAutoHandoffPct,
+  countMemoryFilters, fillTooltip, filterMemoryEntries, formatActionSummary, formatCountCompact, formatHandoffReason,
+  formatHandoffTitle, formatMemoryOrigin, formatMemorySources, handoffButtonState, matchesMemoryFilter, normalizeAutoHandoffPct,
   memberHandoffChoices, normalizeContextResponse, statelessContextTip } from '../public/js/context-memory-format.js';
 import { startServer } from '../src/app-server.mjs';
 import { openMemory } from '../src/memory/store.mjs';
@@ -59,15 +59,22 @@ test('normalizeContextResponse tolerates old, missing and malformed fields and p
   }
   const raw = { recap: { text: '# Decisions', uptoSeq: 42, version: 2, editedByUser: true, updatedAt: 12345 },
     members: { a: { mode: 'session', lastTurnAt: 12500, canHandoff: true, running: false, breakdown,
-      handoffs: [{ at: 10, reason: 'manual', summary: 'Start over' }], fill: { pct: 37, estimated: true }, handoffPct: 45 } }, autoHandoffPct: 50 };
+      handoffs: [
+        { at: 10, reason: 'manual', summary: 'Start over' },
+        { at: 20, reason: 'engine_compacted', summary: '', preTokens: 410000, postTokens: 60000 },
+      ],
+      fill: { pct: 37, estimated: true }, handoffPct: 45, handoffAt: 360000, capped: true, compactAt: 400000 } }, autoHandoffPct: 50 };
   assert.deepEqual(normalizeContextResponse({ ...raw, members: { a: { ...raw.members.a, fill: { used: 370, window: 1000, pct: 37, estimated: true } } } }), raw);
   assert.equal(normalizeContextResponse({ members: { a: { fill: { pct: 5 } } } }).members.a.fill, null);
   const { recap, members } = normalizeContextResponse({ recap: { version: -1, text: 3 }, members: {
-    empty: null, b: { handoffs: [null, {}], breakdown: { files: { tokens: Infinity }, memory: { chars: 8, entryIds: [1, 0, null, 1, -1, 4] } } },
+    empty: null, b: { handoffs: [null, { preTokens: -5, postTokens: 'bad' }], breakdown: { files: { tokens: Infinity }, memory: { chars: 8, entryIds: [1, 0, null, 1, -1, 4] } } },
   } });
   assert.deepEqual(recap, emptyRecap);
   assert.equal(members.empty.mode, 'stateless');
   assert.equal(members.empty.canHandoff, false);
+  assert.equal(members.empty.handoffAt, 0);
+  assert.equal(members.empty.capped, false);
+  assert.equal(members.empty.compactAt, 0);
   assert.deepEqual(members.b.handoffs, [{ at: 0, reason: '', summary: '' }]);
   assert.deepEqual(members.b.breakdown.memory, { chars: 8, tokens: 0, entryIds: [1, 4] });
   assert.deepEqual(members.b.breakdown.files, { chars: 0, tokens: 0 });
@@ -140,9 +147,23 @@ for (const lang of ['zh', 'en']) {
       [{ canHandoff: false }, {}, '当前成员不保持长会话，每轮已自动重新组装上下文'],
     ]) assert.deepEqual(handoffButtonState(ctx, flags, tr), { disabled: true, reason: tr(reason) });
     assert.deepEqual(handoffButtonState(member, {}, tr), { disabled: false, reason: '' });
-    for (const [key, label] of Object.entries({ auto: '自动交接', manual: '手动重开', config_changed: '设置变更', unknown: '换了新会话' })) {
+    for (const [key, label] of Object.entries({ auto: '自动交接', manual: '手动重开', config_changed: '设置变更', engine_compacted: '引擎压缩', unknown: '换了新会话' })) {
       assert.equal(formatHandoffReason(key, tr), tr(label));
     }
+    assert.equal(fillTooltip({ fill: { pct: 20, estimated: false }, capped: false, handoffAt: 100000 }, tr, lang), '');
+    assert.equal(fillTooltip({ fill: { pct: 20, estimated: true }, capped: false }, tr, lang), tr('引擎没有报告用量，这是 Sepio 的估算'));
+    assert.equal(fillTooltip({ fill: { pct: 30, estimated: false }, capped: true, compactAt: 400000, handoffAt: 360000 }, tr, lang),
+      tr('引擎约 {0} 时会自己压缩，Sepio 会在约 {1} 时提前交接', [formatCountCompact(400000, lang), formatCountCompact(360000, lang)]));
+    assert.equal(fillTooltip({ fill: { pct: 30, estimated: true }, capped: true, handoffAt: 360000 }, tr, lang),
+      tr('引擎没有报告用量，这是 Sepio 的估算') + '\n' + tr('Sepio 会在约 {0} 时提前交接，避开引擎自动压缩', [formatCountCompact(360000, lang)]));
+    assert.equal(formatHandoffTitle({ reason: 'auto' }, 'Claude', tr, lang), tr('换了新会话'));
+    assert.equal(formatHandoffTitle({ reason: 'engine_compacted', preTokens: 410000, postTokens: 60000 }, 'Claude', tr, lang),
+      tr('{0} 自动压缩了上下文（{1} → {2}）', ['Claude', formatCountCompact(410000, lang), formatCountCompact(60000, lang)]));
+    assert.equal(formatHandoffTitle({ reason: 'engine_compacted', preTokens: 410000 }, 'Codex', tr, lang),
+      tr('{0} 自动压缩了上下文（压缩前约 {1}）', ['Codex', formatCountCompact(410000, lang)]));
+    assert.equal(formatHandoffTitle({ reason: 'engine_compacted' }, 'Claude', tr, lang), tr('{0} 自动压缩了上下文', ['Claude']));
+    assert.equal(formatHandoffTitle({ reason: 'engine_compacted', preTokens: 410000, postTokens: 60000 }, '', tr, lang),
+      tr('引擎自动压缩了上下文（{0} → {1}）', [formatCountCompact(410000, lang), formatCountCompact(60000, lang)]));
   });
 
   test(lang + ' · stateless context hints and command summaries preserve counts and command order', () => {

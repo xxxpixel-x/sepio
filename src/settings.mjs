@@ -13,6 +13,7 @@ const defaults = (pathKeys) => ({
   autoHandoffPct: 50,
   memoryOrganizer: null, // null | { engine: 'gemini' | 'openai:<providerId>', model: string }
   contextLimits: {},
+  compactLimits: {},
   language: 'system',
   notify: true,    // AI 做完或等你处理时弹系统通知（桌面版）
   keepAwake: true, // 有 AI 在干活时不让电脑睡眠（桌面版）
@@ -24,6 +25,7 @@ const defaults = (pathKeys) => ({
 
 const validPct = (n) => Number.isInteger(n) && (n === 0 || (n >= 10 && n <= 95));
 const validWindow = (n) => Number.isSafeInteger(n) && n >= 1024 && n <= 4000000;
+const positiveLimits = (limits) => Object.fromEntries(Object.entries(limits || {}).filter(([, n]) => Number.isSafeInteger(n) && n > 0));
 const str = (v, max = 500) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const textFields = (record, fields) => fields.every(k => record[k] == null || typeof record[k] === 'string');
@@ -35,6 +37,7 @@ function parseSettings(bytes) {
   let raw;
   try { raw = JSON.parse(bytes); } catch { /* 不在报错中回显可能含有密钥的 JSON 片段 */ }
   if (!object(raw) || ['paths', 'contextLimits'].some(k => raw[k] != null && !object(raw[k]))
+      || ('compactLimits' in raw && !object(raw.compactLimits))
       || (raw.paths && Object.values(raw.paths).some(v => typeof v !== 'string'))
       || (raw.gemini != null && !validConnection(raw.gemini))
       || !optionalList(raw.providers, validConnection) || !optionalList(raw.customAcp, validAcp)) {
@@ -107,7 +110,8 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
     data = {
       autoHandoffPct: validPct(raw.autoHandoffPct) ? raw.autoHandoffPct : 50,
       memoryOrganizer: (() => { try { return parseMemoryOrganizer(raw.memoryOrganizer); } catch { return null; } })(),
-      contextLimits: Object.fromEntries(Object.entries(raw.contextLimits || {}).filter(([, n]) => Number.isSafeInteger(n) && n > 0)),
+      contextLimits: positiveLimits(raw.contextLimits),
+      compactLimits: positiveLimits(raw.compactLimits),
       language: ['system', 'zh', 'en'].includes(raw.language) ? raw.language : 'system',
       notify: raw.notify !== false,
       keepAwake: raw.keepAwake !== false,
@@ -137,6 +141,7 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
       autoHandoffPct: data.autoHandoffPct,
       memoryOrganizer: data.memoryOrganizer,
       contextLimits: { ...data.contextLimits },
+      compactLimits: { ...data.compactLimits },
       language: data.language,
       notify: data.notify,
       keepAwake: data.keepAwake,
@@ -164,6 +169,13 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
       data.contextLimits = { ...previous, [key]: Math.min(previous[key] ?? Infinity, tokens) };
       try { save(); } catch (e) { data.contextLimits = previous; throw e; }
     },
+    rememberCompactLimit(key, tokens) {
+      if (typeof key !== 'string' || !key.trim() || !Number.isSafeInteger(tokens) || tokens <= 0) return;
+      beforeEdit();
+      const previous = data.compactLimits;
+      data.compactLimits = { ...previous, [key]: tokens };
+      try { save(); } catch (e) { data.compactLimits = previous; throw e; }
+    },
     disableProviderImages(conn, model) {
       beforeEdit();
       const index = data.providers.findIndex((p) => p.id === conn.id && connectionOrigin(p.baseUrl) === connectionOrigin(conn.baseUrl));
@@ -182,6 +194,7 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
         autoHandoffPct: data.autoHandoffPct,
         memoryOrganizer: data.memoryOrganizer ? { ...data.memoryOrganizer } : null,
         contextLimits: { ...data.contextLimits },
+        compactLimits: { ...data.compactLimits },
         customAcp: structuredClone(data.customAcp),
         language: data.language,
         notify: data.notify,

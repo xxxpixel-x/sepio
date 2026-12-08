@@ -18,4 +18,18 @@ export function sessionFill(member, { usage, estimate, options }) {
   return { used, window, pct: Math.min(100, Math.round((used * 100) / window)), estimated: !reported };
 }
 
-export const reachedHandoff = (fill, pct) => !!pct && !!fill && fill.used * 100 >= pct * fill.window;
+export function effectiveCompactAt(window, { learnedCompactAt, presetCompactAt } = {}) {
+  if (Number.isSafeInteger(learnedCompactAt) && learnedCompactAt > 0 && learnedCompactAt <= window) return learnedCompactAt;
+  if (Number.isSafeInteger(presetCompactAt) && presetCompactAt > 0 && presetCompactAt < window) return presetCompactAt;
+  return 0;
+}
+
+export function handoffAt(window, pct, compactAt = 0) {
+  if (!pct || !window) return { tokens: 0, capped: false, compactAt };
+  const byPct = Math.ceil((pct * window) / 100);
+  const cap = Math.floor(compactAt * 0.9);
+  const capped = compactAt > 0 && cap < byPct;
+  return { tokens: capped ? cap : byPct, capped, compactAt };
+}
+
+export const reachedHandoff = (fill, pct, compactAt = 0) => !!pct && !!fill && fill.used >= handoffAt(fill.window, pct, compactAt).tokens;

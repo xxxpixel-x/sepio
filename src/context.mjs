@@ -149,7 +149,7 @@ function excerpt(text, tokens) {
 
 /** 缩减顺序：旧导入降摘要 → 历史按档往后裁 → 去 L2/extras → 缩 API 文件 → 缩非必守记忆 → 摘录导入/提要/交接/超长单条；必守约束与撤回不可静默清空。 */
 export function assembleContext({ system, tokenBudget, imports = [], lines = [], start = 0, historyChars = Infinity,
-  recap = '', handoff = '', files, memory = emptyMemory, compose, lastMemoryId }) {
+  recap = '', forceRecap = false, handoff = '', files, memory = emptyMemory, compose, lastMemoryId }) {
   let cut = start;
   const historyText = lines.map((l) => l.text);
   const blocks = imports.map((b) => b.fullText);
@@ -158,7 +158,7 @@ export function assembleContext({ system, tokenBudget, imports = [], lines = [],
   let recapText = escapeTags(recap), handoffText = escapeTags(handoff);
   const history = () => historyText.slice(cut).join('\n\n');
   const sections = () => ({ memory: mem, imports: escapeTags(blocks.join('\n\n---\n\n')), recent: history(),
-    omitted: cut, recap: cut ? recapText : '', handoff: handoffText, files: fileText });
+    omitted: cut, recap: (cut || forceRecap) ? recapText : '', handoff: handoffText, files: fileText });
   const systemTokens = estimateTokens(system);
   const size = () => systemTokens + estimateTokens(compose(sections()));
 
@@ -212,7 +212,7 @@ export function assembleContext({ system, tokenBudget, imports = [], lines = [],
     blocks[i] = '';
     blocks[i] = excerpt(original, tokenBudget - size());
   }
-  if (size() > tokenBudget && cut && recapText) {
+  if (size() > tokenBudget && (cut || forceRecap) && recapText) {
     const original = recapText;
     recapText = '';
     recapText = excerpt(original, tokenBudget - size() - 1);

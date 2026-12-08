@@ -270,6 +270,7 @@ const rpc = (obj) => ({ jsonrpc: '2.0', ...obj });
 // last 是最后一次请求，modelContextWindow 是窗口；account/rateLimits/updated 里 primary / secondary 是各个额度窗口。
 // 续接的会话 total 含以前几轮：base 是这一轮开始前的合计（第一次更新的 total 减去它的 last），减掉后才是这一轮的。
 const TOKEN_KEYS = ['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens'];
+const contextUsed = (last) => last ? (last.inputTokens || 0) + (last.outputTokens || 0) : undefined;
 export function tokensBefore(first) {
   if (!first?.total) return null;
   return Object.fromEntries(TOKEN_KEYS.map((k) => [k, Math.max(0, (first.total[k] || 0) - (first.last?.[k] || 0))]));
@@ -277,11 +278,10 @@ export function tokensBefore(first) {
 export function appServerUsage(tokens, limits, base = null) {
   if (!tokens && !limits) return undefined;
   const t = base ? Object.fromEntries(TOKEN_KEYS.map((k) => [k, Math.max(0, (tokens?.total?.[k] || 0) - base[k])])) : tokens?.total || {};
-  const last = tokens?.last;
   const windows = limits ? [limits.primary, limits.secondary] : [];
   return usageOf({
     ...(tokens ? tokensOf(t.inputTokens, t.cachedInputTokens, t.cacheWriteInputTokens, t.outputTokens) : {}),
-    contextUsed: last ? (last.inputTokens || 0) + (last.outputTokens || 0) : undefined,
+    contextUsed: contextUsed(tokens?.last),
     contextWindow: tokens?.modelContextWindow,
     quota: quotaOf(windows.map((w) => ({ usedPct: w?.usedPercent, resetsAt: w?.resetsAt }))),
   });
@@ -292,6 +292,8 @@ async function runAsking({ bin, images, mountArgs, mcp, input, model, effort, cw
   let resumeFailed = false;
   let tokens = null;
   let base = null;
+  const compactions = [];
+  let compactStart, compactRecorded = false;
   let limits = null;
   let text = '';
   let failure = null;
@@ -363,7 +365,16 @@ async function runAsking({ bin, images, mountArgs, mcp, input, model, effort, cw
       }
       const p = m.params || {};
       const item = p.item || {};
-      if (m.method === 'item/started') {
+      if (m.method === 'thread/compacted' || (m.method === 'item/completed' && item.type === 'contextCompaction')) {
+        // 同一次压缩可能发两种通知；两者之间没有新的用量时只记录一次。
+        if (!compactRecorded) {
+          const preTokens = compactStart ?? contextUsed(tokens?.last);
+          compactions.push({ trigger: 'auto', ...(preTokens > 0 ? { preTokens } : {}) });
+          compactRecorded = true;
+        }
+        compactStart = undefined;
+      } else if (m.method === 'item/started') {
+        if (item.type === 'contextCompaction') compactStart = contextUsed(tokens?.last);
         if (item.type === 'commandExecution') onActivity({ kind: 'command', label: tr('运行 {0}', [shortCommand(item.command)]) });
       } else if (m.method === 'item/completed') {
         if (item.type === 'agentMessage') text = emit(text, item.text, onDelta);
@@ -371,6 +382,7 @@ async function runAsking({ bin, images, mountArgs, mcp, input, model, effort, cw
         else if (item.type === 'webSearch' && item.query) onActivity({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
         else if (item.type === 'mcpToolCall') onActivity({ kind: 'tool', label: `${item.server || ''} ${item.tool || ''}`.trim() || tr('工具') });
       } else if (m.method === 'thread/tokenUsage/updated') {
+        compactRecorded = false;
         if (sessionId && !base) base = tokensBefore(p.tokenUsage);
         tokens = p.tokenUsage || tokens;
       } else if (m.method === 'account/rateLimits/updated') {
@@ -391,5 +403,6 @@ async function runAsking({ bin, images, mountArgs, mcp, input, model, effort, cw
     throw new Error(tr('Codex 没有返回内容：{0}', [brief(why, 300)]));
   }
   const usage = appServerUsage(tokens, limits, base);
-  return { text, trackedWrites: true, ...(persist ? { sessionId: threadId } : {}), ...(usage ? { usage } : {}) };
+  return { text, trackedWrites: true, ...(persist ? { sessionId: threadId } : {}),
+    ...(usage ? { usage } : {}), ...(compactions.length ? { compactions } : {}) };
 }

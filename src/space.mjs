@@ -29,8 +29,8 @@ import { normalizeAllowed } from './approvals.mjs';
 import { normalizeMembers } from './members.mjs';
 import { createMemoryService, messagesSince } from './memory/service.mjs';
 
-import { handoffSystem, handoffPrompt, budgetFor, contextWindowFor } from './context.mjs';
-import { sessionFill, effectiveHandoffPct, reachedHandoff, validHandoffPct } from './session-fill.mjs';
+import { handoffSystem, handoffPrompt, budgetFor, contextWindowFor, limitKeyFor } from './context.mjs';
+import { sessionFill, effectiveHandoffPct, effectiveCompactAt, handoffAt, reachedHandoff, validHandoffPct } from './session-fill.mjs';
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const clampInt = (v, lo, hi, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
@@ -138,7 +138,7 @@ export class Space extends EventEmitter {
   contextOptions(member) {
     const settings = this.registry.settings.get();
     const providerId = member.source || member.engine.replace(/^openai:/, '');
-    return { provider: settings.providers.find((p) => p.id === providerId), learnedLimits: settings.contextLimits };
+    return { provider: settings.providers.find((p) => p.id === providerId), learnedLimits: settings.contextLimits, learnedCompactLimits: settings.compactLimits };
   }
 
   contextHost() {
@@ -290,6 +290,8 @@ export class Space extends EventEmitter {
       get recap() { return space.data.recap; },
       rollover: (seq) => space.rollover(seq),
       handoffPct: (member) => effectiveHandoffPct(member, space.getAutoHandoffPct()),
+      handoffAt: (member) => space.memberHandoffTarget(member).tokens,
+      recordCompactions: (member, compactions) => space.recordCompactions(member, compactions),
       waitHandoff: (id) => space.handoffJobs.get(id)?.catch(() => {}) || (space.data.pendingConfigHandoffs[id]
         ? space.handoffMember(id, 'config_changed', space.data.pendingConfigHandoffs[id]) : null),
       get registry() { return space.registry; },
@@ -924,9 +926,15 @@ export class Space extends EventEmitter {
       const saved = this.data.memberContext[m.id];
       const tokenBudget = budgetFor(contextWindowFor(m, this.contextOptions(m)));
       const breakdown = saved?.breakdown ?? (this.run ? this.run.previewContext(m, tokenBudget) : this.chat.buildContext(m, { tokenBudget })).breakdown;
-      return [m.id, { mode: session ? 'session' : 'stateless', lastTurnAt: saved?.lastTurnAt || 0,
-        canHandoff: session && !running, running, breakdown, handoffs: this.data.handoffs[m.id] || [],
-        ...(session ? { fill: this.memberFill(m), handoffPct: effectiveHandoffPct(m, global) } : {}) }];
+      const view = { mode: session ? 'session' : 'stateless', lastTurnAt: saved?.lastTurnAt || 0,
+        canHandoff: session && !running, running, breakdown, handoffs: this.data.handoffs[m.id] || [] };
+      if (session) {
+        const fill = this.memberFill(m), pct = effectiveHandoffPct(m, global);
+        const target = this.memberHandoffTarget(m, fill, pct);
+        Object.assign(view, { fill, handoffPct: pct, handoffAt: target.tokens, capped: target.capped });
+        if (target.compactAt) view.compactAt = target.compactAt;
+      }
+      return [m.id, view];
     }));
     return { recap: this.recapView(), members, autoHandoffPct: global };
   }
@@ -941,12 +949,45 @@ export class Space extends EventEmitter {
     return sessionFill(member, { usage, estimate: state.est, options: this.contextOptions(member) });
   }
 
+  memberCompactAt(member, window) {
+    const { learnedCompactLimits, provider } = this.contextOptions(member);
+    return effectiveCompactAt(window, { learnedCompactAt: learnedCompactLimits?.[limitKeyFor(member, provider)],
+      presetCompactAt: this.registry.autoCompactAt?.(member.engine) });
+  }
+
+  memberHandoffTarget(member, fill = this.memberFill(member), pct = effectiveHandoffPct(member, this.getAutoHandoffPct())) {
+    const window = fill?.window || contextWindowFor(member, this.contextOptions(member));
+    return handoffAt(window, pct, this.memberCompactAt(member, window));
+  }
+
   autoHandoff() {
     const global = this.getAutoHandoffPct();
     if (this.running || this.isTask || this.deleting || this.closing) return;
     for (const member of this.data.members) {
-      if (!this.sessionMode(member)) continue;
-      if (reachedHandoff(this.memberFill(member), effectiveHandoffPct(member, global))) this.handoffMember(member.id, 'auto');
+      // 刚压缩的会话先补回上下文，引擎的最后一次用量可能仍是压缩前的值。
+      if (!this.sessionMode(member) || this.data.memberState[member.id]?.reanchor) continue;
+      const fill = this.memberFill(member);
+      if (fill && reachedHandoff(fill, effectiveHandoffPct(member, global), this.memberCompactAt(member, fill.window))) this.handoffMember(member.id, 'auto');
+    }
+  }
+
+  appendHandoff(id, handoff) {
+    const history = this.data.handoffs[id] ||= [];
+    history.push(handoff);
+    if (history.length > 30) history.shift();
+  }
+
+  recordCompactions(member, compactions) {
+    for (const c of compactions) {
+      const handoff = { at: Date.now(), reason: 'engine_compacted', summary: '',
+        ...(c.preTokens > 0 ? { preTokens: c.preTokens } : {}), ...(c.postTokens > 0 ? { postTokens: c.postTokens } : {}) };
+      this.appendHandoff(member.id, handoff);
+      if (c.trigger === 'auto' && Number.isSafeInteger(c.preTokens) && c.preTokens > 0) {
+        const key = limitKeyFor(member, this.contextOptions(member).provider);
+        try { this.registry.settings.rememberCompactLimit(key, c.preTokens); }
+        catch (err) { this.reportStorageError('settings', err); }
+      }
+      this.emitEvent({ type: 'handoff', memberId: member.id, handoff });
     }
   }
 
@@ -980,9 +1021,7 @@ export class Space extends EventEmitter {
         }
       }
       const handoff = { at: Date.now(), reason, summary };
-      const history = this.data.handoffs[id] ||= [];
-      history.push(handoff);
-      if (history.length > 30) history.shift();
+      this.appendHandoff(id, handoff);
       const active = this.data.memberState[id];
       const replacing = !active?.sessionId || active.sessionId === state?.sessionId;
       if (replacing) delete this.data.memberState[id];

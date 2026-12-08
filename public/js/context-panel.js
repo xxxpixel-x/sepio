@@ -1,4 +1,4 @@
-import { computeBreakdownRows, formatCountCompact, formatHandoffReason, handoffButtonState, memberHandoffChoices, normalizeContextResponse } from './context-memory-format.js';
+import { computeBreakdownRows, fillTooltip, formatCountCompact, formatHandoffReason, formatHandoffTitle, handoffButtonState, memberHandoffChoices, normalizeContextResponse } from './context-memory-format.js';
 import { enterPanel } from './files.js';
 import { focusMemoryEntry, memoryEntryHtml, revealMemorySource } from './memory-view.js';
 import { currentPanel } from './rightbar.js';
@@ -51,7 +51,7 @@ function handoffHtml(cache, member, ctx, speaking) {
     ${ctx?.mode === 'session' ? autoHandoffHtml(member, cache.context.autoHandoffPct) : ''}</div>
     ${reason ? `<p class="hint">${esc(reason)}</p>` : ''}
     ${history.length ? `<ol class="ctx-history">${history.map((h) => `<li><div>${h.at ? `<time>${esc(clock(h.at))}</time>` : ''}
-      ${tr('换了新会话')} <span class="mem-pill">${esc(formatHandoffReason(h.reason, tr))}</span></div>
+      ${esc(formatHandoffTitle(h, member.name, tr))} <span class="mem-pill">${esc(formatHandoffReason(h.reason, tr))}</span></div>
       ${h.summary ? `<p>${esc(h.summary)}</p>` : ''}</li>`).join('')}</ol>` : `<p class="hint">${tr('还没有交接记录')}</p>`}</section>`;
 }
 
@@ -74,7 +74,7 @@ function paint() {
         ${avatarHtml(m.engine, m.name, m.model)}${esc(m.name)}${busy ? `<i class="ctx-busy" aria-label="${tr('正在发言')}"></i>` : ''}</button>`;
     }).join('')}</div>
     ${ctx ? `<div class="ctx-meta"><span class="mem-pill">${ctx.mode === 'session' ? tr('长会话') : tr('按轮组装')}</span>
-      ${ctx.fill ? `<span title="${esc(ctx.fill.estimated ? tr('引擎没有报告用量，这是 Sepio 的估算') : '')}">${esc(tr(ctx.fill.estimated ? '已用约 {0}%' : '已用 {0}%', [ctx.fill.pct]))}</span>` : ''}
+      ${ctx.fill ? `<span title="${esc(fillTooltip(ctx, tr))}">${esc(tr(ctx.fill.estimated ? '已用约 {0}%' : '已用 {0}%', [ctx.fill.pct]))}</span>` : ''}
       ${ctx.lastTurnAt ? esc(tr('上次更新 {0}', [clock(ctx.lastTurnAt)])) : ''}</div>` : ''}
     ${cache.context ? breakdownHtml(ctx?.breakdown) : `<p class="hint">${cache.failed ? tr('暂时无法读取上下文') : tr('加载中…')}</p>`}
     ${ctx?.breakdown.memory.entryIds.length ? injectedHtml(cache, ctx.breakdown.memory.entryIds) : ''}
@@ -185,7 +185,7 @@ function disposeContextPane() {
 window.addEventListener('sepio:context-updated', ({ detail }) => invalidateContextCache(detail.spaceId));
 window.addEventListener('sepio:space-event', ({ detail }) => {
   if (!pane || currentPanel() !== 'context' || pane.id !== detail?.space?.id) return;
-  if (!['snapshot', 'message_done', 'state', 'members', 'run'].includes(detail.type)) return;
+  if (!['snapshot', 'message_done', 'state', 'members', 'run', 'handoff'].includes(detail.type)) return;
   paint();
   clearTimeout(timer);
   timer = setTimeout(refreshContextPanel, 200);

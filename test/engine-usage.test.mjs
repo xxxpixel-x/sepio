@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import fs from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './helpers.mjs';
 import { createSettings } from '../src/settings.mjs';
@@ -15,6 +16,19 @@ import * as openai from '../src/engines/openai-compat.mjs';
 import { imageError } from '../src/engines/image-error.mjs';
 
 // 样本按 Claude Code 2.1.325、Codex 0.169 实测输出的字段写（数字是一次「回复 ok」的结果）
+
+// 通过适配器的子进程和 stdout 逐行解析，与正常调用走同一入口。
+function replayCli(events) {
+  const cwd = tempDir(), script = path.join(cwd, 'stream.mjs');
+  const lines = events.map(event => JSON.stringify(event)).join('\n');
+  fs.writeFileSync(script, `#!/usr/bin/env node\nconsole.log(process.argv[2] === 'mcp' ? '[]' : ${JSON.stringify(lines)});\n`, { mode: 0o755 });
+  let binOverride = script;
+  if (process.platform === 'win32') {
+    binOverride = path.join(cwd, 'stream.cmd');
+    fs.writeFileSync(binOverride, '@node "%~dp0stream.mjs" %*\r\n');
+  }
+  return { cwd, binOverride, system: 'Fixture', prompt: 'Hello', keepSession: true, signal: AbortSignal.timeout(15000) };
+}
 
 test('only capability-related client errors qualify for image fallback', () => {
   for (const message of ['400 unsupported image', '400 invalid content type: image_url', '404 No endpoints found that support image input',
@@ -52,6 +66,43 @@ test('claude code usage sums the turn, takes context from the last request and t
   const plain = claudeCode.usageFrom({ usage: { input_tokens: 5, output_tokens: 1 } }, null);
   assert.deepEqual(plain, { input: 5, output: 1 });
   assert.equal(claudeCode.usageFrom(null, null), undefined);
+});
+
+test('Claude Code parses only compact boundaries and returns them in stream order', async () => {
+  const boundary = (compact_metadata) => ({ type: 'system', subtype: 'compact_boundary', compact_metadata });
+  const auto = boundary({ trigger: 'auto', pre_tokens: 410000, post_tokens: 60000 });
+  const manual = boundary({ trigger: 'manual', pre_tokens: 72000 });
+  const expected = [{ trigger: 'auto', preTokens: 410000, postTokens: 60000 }, { trigger: 'manual', preTokens: 72000 }];
+  assert.deepEqual([claudeCode.compactionFrom(auto), claudeCode.compactionFrom(manual)], expected);
+  assert.equal(claudeCode.compactionFrom({ ...auto, type: 'assistant' }), null);
+  assert.equal(claudeCode.compactionFrom({ ...auto, subtype: 'init' }), null);
+  for (const invalid of [0, -1, 1.5, '45', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.deepEqual(claudeCode.compactionFrom(boundary({ pre_tokens: invalid, post_tokens: invalid })), { trigger: 'auto' });
+  }
+  const result = { type: 'result', result: 'answer', session_id: 'session' };
+  const r = await claudeCode.runTurn(replayCli([{ type: 'system', subtype: 'init' }, auto, manual, result]));
+  assert.deepEqual(r.compactions, expected);
+  assert.deepEqual([r.text, r.sessionId], ['answer', 'session']);
+  assert.ok(!('compactions' in await claudeCode.runTurn(replayCli([result]))));
+});
+
+test('Codex app-server counts both compaction notifications once per usage update', async () => {
+  const usage = (inputTokens, outputTokens) => ({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { last: { inputTokens, outputTokens } } } });
+  const item = (method) => ({ method, params: { item: { type: 'contextCompaction' } } });
+  const compacted = { method: 'thread/compacted' };
+  const r = await codex.runTurn({ ...replayCli([
+    { id: 'thread', result: { thread: { id: 'thread-1' } } },
+    compacted, // 无用量也保留信号
+    usage(123, 4), usage(410000, 50), item('item/started'), usage(6000, 5),
+    item('item/completed'), compacted,
+    usage(420000, 70), compacted, item('item/completed'),
+    usage(430000, 80), item('item/completed'), // 仅发 item 也能记录
+    { method: 'item/completed', params: { item: { type: 'agentMessage', text: 'answer' } } },
+    { method: 'turn/completed', params: { turn: { status: 'completed' } } },
+  ]), access: 'run', onApproval: () => ({ allow: false }) });
+  assert.deepEqual(r.compactions, [{ trigger: 'auto' }, { trigger: 'auto', preTokens: 410050 },
+    { trigger: 'auto', preTokens: 420070 }, { trigger: 'auto', preTokens: 430080 }]);
+  assert.deepEqual([r.sessionId, r.text, r.usage.contextUsed], ['thread-1', 'answer', 430080]);
 });
 
 test('codex usage subtracts cached input, and app-server adds context window and rate limits', () => {

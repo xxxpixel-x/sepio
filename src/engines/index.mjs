@@ -2,7 +2,9 @@
 //   detect(opts)  -> { available, ready, note, command?, bin?, models?, efforts?, defaultModel? }
 //     models：查到的型号（字符串或 [型号, 显示名]）；efforts：{ 型号: [该型号支持的思考档位] }
 //     meta.models / meta.efforts 是写死的常用型号和这个 AI 的全部档位（查不到时用）
-//   runTurn(opts) -> { text, sessionId?, usage? }   流式内容通过 onDelta，工具动作通过 onActivity
+//   runTurn(opts) -> { text, sessionId?, usage?, compactions? }   流式内容通过 onDelta，工具动作通过 onActivity
+//     compactions：本轮压缩事件 [{ trigger: 'auto' | 'manual', preTokens?, postTokens? }]
+//     meta.autoCompactAt 可声明默认自动压缩点（正整数 token 数，仅在窗口大于它时生效）
 //     usage：这一轮的用量 { input, output, cacheRead, cacheWrite, contextUsed?, contextWindow?, quota?: { usedPct, resetsAt } }，
 //     input 不含缓存命中，拿不到的字段不写（见 usage-fields.mjs）；meta.usage = { tokens, context, quota } 写这个引擎能报哪几样
 //     （context 指能算出上下文百分比，即同时有 contextUsed 和 contextWindow）
@@ -233,9 +235,10 @@ export function createRegistry(settings, { mock: mockMode = false, extensions = 
   const supportsApproval = (engineId) => !!moduleOf(engineId)?.meta.approvals;
   // 演示模式也按真实引擎判断，导入流程和正式版一致（演示引擎会忽略会话 ID）
   const continuesImports = (engineId) => !!entryOf(engineId)?.module.meta.continuesImports;
+  const autoCompactAt = (engineId) => entryOf(engineId)?.module.meta.autoCompactAt || 0;
 
   const supportsReadOnlyDirs = (engineId) => !!entryOf(engineId)?.module.meta.readOnlyDirs;
   const supportsNoTools = (engineId) => !!entryOf(engineId)?.module.meta.noTools;
 
-  return { settings, list, detect, supportsPrivateSessions, supportsReadOnlyDirs, supportsNoTools, detectAll, runTurn, isApi, supportsImages, supportsResume, supportsApproval, supportsExtensions, extensionOptionsFor, continuesImports, invalidate: () => cache.clear() };
+  return { settings, list, detect, supportsPrivateSessions, supportsReadOnlyDirs, supportsNoTools, detectAll, runTurn, isApi, supportsImages, supportsResume, supportsApproval, supportsExtensions, extensionOptionsFor, continuesImports, autoCompactAt, invalidate: () => cache.clear() };
 }

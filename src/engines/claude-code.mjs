@@ -31,6 +31,7 @@ export const meta = {
   get capabilities() { return tr('读写共享文件、联网搜索'); },
   approvals: true, // 运行命令前可以先问你
   privateSessions: true,
+  autoCompactAt: 400000,
   continuesImports: true, // 导入它自己的对话时，对应成员复制一份原会话接着聊（runTurn 的 sessionId + fork）
   usage: { tokens: true, context: true, quota: true }, // 结果里的 token 和上下文窗口、rate_limit_event 里的账号额度（2.1.325 实测）
   sources: true, // 能换模型来源（Anthropic 兼容接口）
@@ -224,6 +225,14 @@ export function usageFrom(result, rateLimit) {
   });
 }
 
+export function compactionFrom(msg) {
+  if (msg?.type !== 'system' || msg.subtype !== 'compact_boundary') return null;
+  const { trigger, pre_tokens: preTokens, post_tokens: postTokens } = msg.compact_metadata || {};
+  return { trigger: trigger === 'manual' ? 'manual' : 'auto',
+    ...(Number.isSafeInteger(preTokens) && preTokens > 0 ? { preTokens } : {}),
+    ...(Number.isSafeInteger(postTokens) && postTokens > 0 ? { postTokens } : {}) };
+}
+
 function friendly(text, bin, source) {
   const t = brief(text, 300);
   if (source) {
@@ -288,6 +297,7 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
   let text = '';
   let result = null;
   let rateLimit = null;
+  const compactions = [];
   let blocks = 0;
   const emit = (t) => { if (t) { text += t; onDelta?.(t); } };
 
@@ -340,6 +350,9 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
             result = { is_error: true, result: err.message || tr('请求失败') };
             ctl.finish();
           });
+        } else if (msg.type === 'system') {
+          const compaction = compactionFrom(msg);
+          if (compaction) compactions.push(compaction);
         } else if (msg.type === 'stream_event') {
           const ev = msg.event || {};
           if (ev.type === 'content_block_start' && ev.content_block?.type === 'text') {
@@ -373,7 +386,8 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
     const usage = usageFrom(result, rateLimit);
     // 别家型号 Claude Code 不认识，报的上下文窗口是它猜的，不显示
     if (source && usage) delete usage.contextWindow;
-    return { text, trackedWrites: true, sessionId: persist ? result?.session_id || null : undefined, ...(usage ? { usage } : {}) };
+    return { text, trackedWrites: true, sessionId: persist ? result?.session_id || null : undefined,
+      ...(usage ? { usage } : {}), ...(compactions.length ? { compactions } : {}) };
   } finally {
     fs.rmSync(sysFile, { force: true });
     fs.rmSync(mcpConfigFile, { force: true });

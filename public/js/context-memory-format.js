@@ -30,9 +30,14 @@ export function normalizeContextResponse(raw) {
     breakdown: normalizeBreakdown(m?.breakdown),
     handoffs: list(m?.handoffs).filter(record).map((h) => ({
       at: count(h.at), reason: text(h.reason), summary: text(h.summary),
+      ...(count(h.preTokens) ? { preTokens: count(h.preTokens) } : {}),
+      ...(count(h.postTokens) ? { postTokens: count(h.postTokens) } : {}),
     })),
     fill: record(m?.fill) && count(m.fill.window) ? { pct: count(m.fill.pct), estimated: m.fill.estimated === true } : null,
     handoffPct: count(m?.handoffPct),
+    handoffAt: count(m?.handoffAt),
+    capped: m?.capped === true,
+    compactAt: count(m?.compactAt),
   }]));
   return { recap, members, autoHandoffPct: normalizeAutoHandoffPct(raw?.autoHandoffPct) };
 }
@@ -83,8 +88,35 @@ export function formatHandoffReason(reason, tr = t) {
     case 'auto': return tr('自动交接');
     case 'manual': return tr('手动重开');
     case 'config_changed': return tr('设置变更');
+    case 'engine_compacted': return tr('引擎压缩');
     default: return tr('换了新会话');
   }
+}
+
+export function fillTooltip(memberCtx, tr = t, lang = getLanguage()) {
+  const parts = [];
+  if (memberCtx?.fill?.estimated) parts.push(tr('引擎没有报告用量，这是 Sepio 的估算'));
+  if (memberCtx?.capped && count(memberCtx.handoffAt) > 0) {
+    parts.push(count(memberCtx.compactAt) > 0
+      ? tr('引擎约 {0} 时会自己压缩，Sepio 会在约 {1} 时提前交接', [formatCountCompact(memberCtx.compactAt, lang), formatCountCompact(memberCtx.handoffAt, lang)])
+      : tr('Sepio 会在约 {0} 时提前交接，避开引擎自动压缩', [formatCountCompact(memberCtx.handoffAt, lang)]));
+  }
+  return parts.join('\n');
+}
+
+export function formatHandoffTitle(handoff, memberName = '', tr = t, lang = getLanguage()) {
+  if (handoff?.reason !== 'engine_compacted') return tr('换了新会话');
+  const who = text(memberName).trim();
+  const pre = count(handoff.preTokens);
+  const post = count(handoff.postTokens);
+  if (who) {
+    if (pre && post) return tr('{0} 自动压缩了上下文（{1} → {2}）', [who, formatCountCompact(pre, lang), formatCountCompact(post, lang)]);
+    if (pre) return tr('{0} 自动压缩了上下文（压缩前约 {1}）', [who, formatCountCompact(pre, lang)]);
+    return tr('{0} 自动压缩了上下文', [who]);
+  }
+  if (pre && post) return tr('引擎自动压缩了上下文（{0} → {1}）', [formatCountCompact(pre, lang), formatCountCompact(post, lang)]);
+  if (pre) return tr('引擎自动压缩了上下文（压缩前约 {0}）', [formatCountCompact(pre, lang)]);
+  return tr('引擎自动压缩了上下文');
 }
 
 export function statelessContextTip(memberCtx, hasRecap = true, tr = t) {

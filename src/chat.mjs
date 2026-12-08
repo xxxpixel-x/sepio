@@ -201,16 +201,17 @@ export class Chat {
     const system = systemPrompt(space, member, { api, access, approvals: asks, solo: this.solo }) + (resume && state.importId
       ? `\n${resumeNote(space.messages.find((m) => m.id === state.importId) || { sourceLabel: member.engineLabel }, h.workspacePath)}\n` : '');
     // 新开的长会话：单人聊天只带最近几轮原文；多人空间像每轮重组一样从整段历史往回装（装不下的进前情提要），
-    // 但预算压在交接比例的六成以内，免得新会话一开就超过比例、反复交接（至少留 8000，装得下必需的指令）
+    // 预算最多用交接点的六成，免得新会话一开就反复交接（至少留 8000，装得下必需的指令）
     const fresh = !resume && long && !state.importId;
-    if (fresh && !this.solo && tokenBudget && h.handoffPct?.(member)) {
-      const cap = Math.floor(contextWindowFor(member, h.contextOptions?.(member)) * h.handoffPct(member) * 0.006);
-      tokenBudget = Math.min(tokenBudget, Math.max(cap, 8000));
+    if (fresh && !this.solo && tokenBudget) {
+      const pct = h.handoffPct?.(member);
+      const cap = h.handoffAt ? h.handoffAt(member) * 0.6 : contextWindowFor(member, h.contextOptions?.(member)) * (pct || 0) * 0.006;
+      if (cap || pct) tokenBudget = Math.min(tokenBudget, Math.max(Math.floor(cap), 8000));
     }
     return buildTurnContext(space, member, {
       system, reason: this.solo ? 'solo' : reason, api, canReadMemoryDir: !!h.memoryDir && h.registry.supportsReadOnlyDirs(member.engine),
       files: api ? (h.ws.readOnlySnapshot?.() ?? h.ws.snapshot()) : null,
-      since: resume ? state.seen : null, recent: fresh && this.solo ? recentStart(space.messages, RECENT_ROUNDS) : null,
+      since: resume ? state.seen : null, reanchor: resume && !!state.reanchor, recent: fresh && this.solo ? recentStart(space.messages, RECENT_ROUNDS) : null,
       importBlocks: importBlocks(space.messages, { from: resume ? state.seen : 0, excludeId: resume ? state.importId : null, briefs: resume ? state.briefs || {} : null }),
       memory: h.memory, memoryDir: h.memoryDir, recap: h.recap?.text, recapUptoSeq: h.recap?.uptoSeq || 0, lastMemoryId: state.lastMemoryId,
       handoffNote: !resume && long ? state.pendingHandoff : '', tokenBudget,
@@ -278,6 +279,7 @@ export class Chat {
         outcome = await call(false);
       }
       const { result: r, meta: { lastMemoryId, omittedSeq } } = outcome;
+      const compacted = Array.isArray(r.compactions) && r.compactions.length > 0;
       // 挪档副作用后置：仅在非续接调用成功返回后触发 rollover，防止溢出重试或失败污染全局状态。
       if ((!resume || fellBack) && omittedSeq) h.rollover?.(omittedSeq);
       const mk = parseMarkers(r.text, { markers: !solo });
@@ -285,20 +287,29 @@ export class Chat {
       msg.passed = mk.passed;
       msg.done = mk.done;
       if (r.model && !member.model) msg.model = r.model;
-      const est = (resume && !fellBack ? state.est || 0 : 0) + sent + estimateTokens(r.text);
       result.passed = mk.passed;
       result.done = mk.done;
       result.mentions = mk.passed ? [] : mentionsIn(mk.text, h.members, member.id);
       if (imported && fellBack) {
         delete h.memberState[member.id];
         h.emit({ type: 'notice', level: 'error', text: tr('{0} 接不上导入的原会话了，之后按普通成员发言。', [member.name]) });
-      } else if (imported) {
-        h.memberState[member.id] = { ...imported, sessionId: r.sessionId || imported.sessionId, fork: false, seen, lastMemoryId, briefs: briefVersions(space.messages), est };
       } else if (canResume) {
-        h.memberState[member.id] = { sessionId: r.sessionId, seen, lastMemoryId, briefs: briefVersions(space.messages), sig, est };
+        const next = imported ? { ...imported, sessionId: r.sessionId || imported.sessionId, fork: false } : { sessionId: r.sessionId, sig };
+        const postTokens = compacted && r.compactions.at(-1).postTokens;
+        const est = postTokens > 0 ? postTokens : (resume && !fellBack ? state.est || 0 : 0) + sent + estimateTokens(r.text);
+        if (compacted) {
+          if (resume && !fellBack) next.sessionId ||= state.sessionId;
+          next.reanchor = true;
+          delete next.lastMemoryId;
+        } else {
+          next.lastMemoryId = lastMemoryId;
+          delete next.reanchor;
+        }
+        h.memberState[member.id] = { ...next, seen, briefs: briefVersions(space.messages), est };
       } else {
         delete h.memberState[member.id]; // 切回一次性对话（比如单人聊天加了成员）：之前的长会话不再用
       }
+      if (compacted) h.recordCompactions?.(member, r.compactions);
     } catch (e) {
       if (e.aborted) {
         msg.interrupted = true;

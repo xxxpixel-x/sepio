@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
+import { estimateTokens } from '../src/context.mjs';
+import { buildTurnContext } from '../src/prompts.mjs';
+import { effectiveCompactAt, handoffAt, reachedHandoff } from '../src/session-fill.mjs';
 import { createSettings } from '../src/settings.mjs';
 import { startServer } from '../src/app-server.mjs';
 import { runTurn as demo } from '../src/engines/mock.mjs';
@@ -23,6 +27,175 @@ test('context settings validate bounds, preserve provider windows and persist le
   for (const n of [-1, 1023, 4000001, '20000']) assert.throws(() => settings.update({ providers: [{ name: 'Example', contextWindow: n }] }));
   assert.equal(createSettings(file).publicView().autoHandoffPct, 51);
   assert.deepEqual(createSettings(file).get().contextLimits, { ['provider:' + provider.id + ':m']: 6000 });
+});
+
+test('compact limits validate stored values and roll back a failed save', () => {
+  const file = path.join(tempDir(), 'settings.json');
+  fs.writeFileSync(file, JSON.stringify({ compactLimits: { valid: 70000, zero: 0, float: 2.5, text: '2', unsafe: 2 ** 53 } }));
+  const settings = createSettings(file);
+  for (const [key, value] of [['', 3], ['other', -1], ['other', 3.5], ['other', 2 ** 53]]) settings.rememberCompactLimit(key, value);
+  assert.deepEqual(settings.publicView().compactLimits, { valid: 70000 });
+  fs.writeFileSync(file, '{"compactLimits":[]}');
+  assert.throws(() => settings.rememberCompactLimit('valid', 90000));
+  assert.deepEqual(settings.get().compactLimits, { valid: 70000 });
+  assert.equal(createSettings(file).settingsCorrupt.source, 'reset');
+});
+
+test('handoff rounds fractional targets up and applies only compact points valid for the window', () => {
+  assert.equal(effectiveCompactAt(401, { learnedCompactAt: 401, presetCompactAt: 400 }), 401);
+  assert.equal(effectiveCompactAt(401, { learnedCompactAt: 402, presetCompactAt: 400 }), 400);
+  assert.equal(effectiveCompactAt(400, { presetCompactAt: 400 }), 0);
+  assert.equal(effectiveCompactAt(401, { learnedCompactAt: -2, presetCompactAt: 1.5 }), 0);
+  assert.deepEqual(handoffAt(101, 50), { tokens: 51, capped: false, compactAt: 0 });
+  assert.equal(reachedHandoff({ used: 50, window: 101 }, 50), false);
+  assert.equal(reachedHandoff({ used: 51, window: 101 }, 50), true);
+  assert.deepEqual(handoffAt(101, 50, 55), { tokens: 49, capped: true, compactAt: 55 });
+  assert.equal(handoffAt(100, 45, 50).capped, false);
+  assert.deepEqual(handoffAt(0, 50), { tokens: 0, capped: false, compactAt: 0 });
+});
+
+test('automatic handoff caps a 1M Claude session at 360k and respects smaller windows and disabled handoff', async (t) => {
+  const space = makeSpace(tempDir(), { members: [alice] });
+  t.after(() => settleSpace(space));
+  let usage;
+  space.registry.runTurn = async (_, opts) => isMemoryCall(opts) ? MEMORY_IDLE : isHandoffCall(opts) ? HANDOFF_IDLE
+    : { text: 'answer', sessionId: 'session', usage };
+  const speak = async (contextUsed, contextWindow) => {
+    usage = { contextUsed, contextWindow };
+    space.userMessage('continue');
+    await idle(space);
+  };
+  const view = () => space.contextView().members[alice.id];
+  await speak(350000, 1000000);
+  assert.deepEqual([view().handoffAt, view().capped, view().compactAt, view().handoffs], [360000, true, 400000, []]);
+  await speak(370000, 1000000);
+  assert.deepEqual(view().handoffs.map(h => h.reason), ['auto']);
+  assert.equal(space.data.memberState[alice.id], undefined);
+  await speak(95000, 200000);
+  assert.deepEqual([view().handoffAt, view().capped, 'compactAt' in view()], [100000, false, false]);
+  space.updateMember(alice.id, { handoffPct: 0 });
+  await speak(900000, 1000000);
+  assert.deepEqual([view().handoffAt, view().capped, view().compactAt, view().handoffs.length], [0, false, 400000, 1]);
+  assert.equal(space.data.memberState[alice.id].sessionId, 'session');
+});
+
+test('latest automatic compaction overrides the preset for its provider and model, including after reload', (t) => {
+  const space = makeSpace(tempDir(), { members: [alice] });
+  t.after(() => settleSpace(space));
+  const settings = space.registry.settings;
+  const [provider] = settings.update({ providers: [{ name: 'Fixture', model: 'custom', contextWindow: 1000000 }] }).providers;
+  const member = { ...alice, source: provider.id };
+  for (const preTokens of [300000, 480000]) {
+    space.recordCompactions(member, [{ trigger: 'auto', preTokens }]);
+    const reloaded = createSettings(path.join(settings.dir, 'settings.json'));
+    assert.deepEqual(reloaded.publicView().compactLimits, { ['provider:' + provider.id + ':custom']: preTokens });
+    assert.deepEqual(space.memberHandoffTarget(member), { tokens: preTokens * 0.9, capped: true, compactAt: preTokens });
+  }
+  assert.equal(space.memberCompactAt({ ...member, model: 'other' }, 1000000), 400000);
+});
+
+for (const trigger of ['auto', 'manual']) {
+  test(trigger + ' compaction preserves the session and replays full memory and recap for just one turn', async (t) => {
+    const space = makeSpace(tempDir(), { members: [alice] });
+    t.after(() => settleSpace(space));
+    const calls = [], events = [];
+    space.on('event', ev => { if (ev.type === 'handoff') events.push(ev); });
+    space.memory.append([{ type: 'constraint', text: '沿用旧编号', source: {} },
+      { type: 'fact', text: '红杉档案位于北楼', topics: ['档案'], source: {} }]);
+    space.updateRecap('旧项目已完成验收', 0);
+    // 导入的会话会沿用旧状态中的额外字段，也必须清除上一轮的记忆游标和 reanchor。
+    if (trigger === 'manual') space.data.memberState[alice.id] = { importId: 'source', sessionId: 'original', seen: 0, fork: false };
+    const sessionId = space.data.memberState[alice.id]?.sessionId || 'private';
+    const compact = { trigger, preTokens: 410000, postTokens: 60000 };
+    let compacting = false;
+    space.registry.runTurn = async (_, opts) => {
+      if (isMemoryCall(opts)) return MEMORY_IDLE;
+      calls.push(opts);
+      return { text: 'answer', ...(compacting ? { compactions: [compact], usage: { contextUsed: 410000, contextWindow: 1000000 } } : { sessionId }) };
+    };
+    const speak = async (text) => { space.userMessage(text); await idle(space); };
+    const state = () => space.data.memberState[alice.id];
+    await speak('开始');
+    assert.equal(state().lastMemoryId, 2);
+    compacting = true;
+    await speak('再聊一轮');
+    compacting = false;
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].sessionId, sessionId);
+    assert.deepEqual([state().sessionId, state().est, state().reanchor, 'lastMemoryId' in state()], [sessionId, 60000, true, false]);
+    const [handoff] = space.data.handoffs[alice.id];
+    assert.ok(handoff.at > 0);
+    assert.deepEqual(handoff, { at: handoff.at, reason: 'engine_compacted', summary: '', preTokens: 410000, postTokens: 60000 });
+    assert.deepEqual(events, [{ type: 'handoff', memberId: alice.id, handoff }]);
+    assert.deepEqual(space.store.load(space.id).handoffs[alice.id], [handoff]);
+    assert.deepEqual(space.registry.settings.publicView().compactLimits, trigger === 'auto' ? { 'claude-code:default': 410000 } : {});
+
+    await speak('查红杉');
+    assert.equal(calls[2].sessionId, sessionId);
+    assert.equal(space.contextView().members[alice.id].breakdown.omitted.count, 0);
+    assert.match(calls[2].prompt, /# 空间记忆库[\s\S]*沿用旧编号/);
+    assert.match(calls[2].prompt, /## 记忆库目录[\s\S]*档案/);
+    assert.match(calls[2].prompt, /红杉档案位于北楼/);
+    assert.match(calls[2].prompt, /# 前情提要\n旧项目已完成验收/);
+    assert.doesNotMatch(calls[2].prompt, /再聊一轮/);
+    assert.deepEqual([state().lastMemoryId, 'reanchor' in state()], [2, false]);
+    space.memory.append([{ type: 'constraint', text: '另留一份副本', source: {} }]);
+    await speak('继续');
+    assert.equal(calls.length, 4);
+    assert.equal(calls[3].sessionId, sessionId);
+    assert.match(calls[3].prompt, /另留一份副本/);
+    assert.doesNotMatch(calls[3].prompt, /沿用旧编号|记忆库目录|旧项目已完成验收/);
+    assert.equal(state().lastMemoryId, 3);
+  });
+}
+
+test('a forced recap is excerpted within budget even when the resumed history fits intact', () => {
+  const space = { members: [alice], messages: [{ kind: 'user', seq: 1, text: '保留这条消息' }] };
+  const ctx = buildTurnContext(space, alice, { since: 0, reanchor: true, system: 'rules', tokenBudget: 500,
+    recap: '开头' + '长'.repeat(5000) + '结尾' });
+  assert.ok(estimateTokens(ctx.system) + estimateTokens(ctx.prompt) <= 500);
+  assert.equal(ctx.breakdown.omitted.count, 0);
+  assert.match(ctx.prompt, /开头长+…长+结尾/);
+  assert.match(ctx.prompt, /保留这条消息/);
+});
+
+test('compaction history keeps the last 30 records and the turn completes when learning fails', async (t) => {
+  const space = makeSpace(tempDir(), { members: [alice] });
+  t.after(() => settleSpace(space));
+  space.data.handoffs[alice.id] = Array.from({ length: 30 }, (_, at) => ({ at, reason: 'manual', summary: '' }));
+  const err = new Error('settings locked');
+  t.mock.method(space.registry.settings, 'rememberCompactLimit', () => { throw err; });
+  const report = t.mock.method(space, 'reportStorageError', () => {});
+  space.registry.runTurn = async (_, opts) => isMemoryCall(opts) ? MEMORY_IDLE : { text: 'answer', sessionId: 'session',
+    compactions: [{ trigger: 'auto', preTokens: 400000 }, { trigger: 'manual', postTokens: 1200 }] };
+  space.userMessage('continue');
+  await idle(space);
+  const history = space.data.handoffs[alice.id];
+  assert.equal(history.length, 30);
+  assert.equal(history[0].at, 2);
+  assert.deepEqual(history.slice(-2).map(({ at, ...rest }) => rest), [
+    { reason: 'engine_compacted', summary: '', preTokens: 400000 },
+    { reason: 'engine_compacted', summary: '', postTokens: 1200 },
+  ]);
+  assert.deepEqual(report.mock.calls.map(c => c.arguments), [['settings', err]]);
+  assert.equal(space.data.memberState[alice.id].est, 1200);
+  assert.deepEqual([space.data.messages.at(-1).text, space.data.messages.at(-1).error], ['answer', undefined]);
+});
+
+test('fresh group sessions budget 60% of the capped handoff target with an 8000-token minimum', (t) => {
+  const space = makeSpace(tempDir(), { members: [alice, bob] });
+  t.after(() => settleSpace(space));
+  space.data.messages.push({ kind: 'user', seq: 1, text: '文'.repeat(18000) });
+  const size = () => {
+    const ctx = space.chat.buildContext(alice, { tokenBudget: 80000 });
+    return estimateTokens(ctx.system) + estimateTokens(ctx.prompt);
+  };
+  assert.ok(size() > 18000);
+  for (const [compactAt, cap] of [[20000, 10800], [10000, 8000]]) {
+    space.registry.settings.rememberCompactLimit('claude-code:default', compactAt);
+    const tokens = size();
+    assert.ok(tokens > cap - 5 && tokens <= cap, String(tokens));
+  }
 });
 
 test('rollover compacts once and combines memory with a numbered recap; a concurrent edit wins', async (t) => {
@@ -220,8 +393,12 @@ test('context, recap, settings and manual handoff HTTP responses have the exact 
   assert.equal(preview.autoHandoffPct, 50);
   assert.deepEqual(preview.recap, empty);
   const p = preview.members[alice.id];
-  assert.deepEqual(Object.keys(p).sort(), ['breakdown', 'canHandoff', 'fill', 'handoffPct', 'handoffs', 'lastTurnAt', 'mode', 'running']);
-  assert.deepEqual([p.lastTurnAt, p.mode, p.canHandoff, p.running, p.handoffs, p.fill, p.handoffPct], [0, 'session', true, false, [], null, 50]);
+  assert.deepEqual(Object.keys(p).sort(), ['breakdown', 'canHandoff', 'capped', 'fill', 'handoffAt', 'handoffPct', 'handoffs', 'lastTurnAt', 'mode', 'running']);
+  assert.deepEqual([p.lastTurnAt, p.mode, p.canHandoff, p.running, p.handoffs, p.fill, p.handoffPct, p.handoffAt, p.capped], [0, 'session', true, false, [], null, 50, 100000, false]);
+  const other = await call('/api/spaces', 'POST', { members: [{ ...bob, engine: 'gemini' }] });
+  const stateless = (await call('/api/spaces/' + other.data.id + '/context')).data.members[bob.id];
+  assert.equal(stateless.mode, 'stateless');
+  assert.deepEqual(Object.keys(stateless).sort(), ['breakdown', 'canHandoff', 'handoffs', 'lastTurnAt', 'mode', 'running']);
   for (const [section, fields] of Object.entries({ system: [], recap: [], imports: [], files: [], recent: ['count'], omitted: ['count'], memory: ['entryIds'] })) {
     assert.deepEqual(Object.keys(p.breakdown[section]).sort(), ['chars', 'tokens', ...fields].sort());
   }
