@@ -29,12 +29,12 @@ export async function desktopNotifications(t) {
     static isSupported() { return true; }
     show() { shown.push(this.options.body); }
   }
-  Object.assign(app, { isPackaged: true, getPath: () => root, getLocale: () => 'zh-CN', whenReady: async () => {},
+  Object.assign(app, { isPackaged: true, getPath: () => root, getPreferredSystemLanguages: () => ['zh-CN'], whenReady: async () => {},
     requestSingleInstanceLock: () => true, setAppUserModelId() {}, quit() {} });
   class Tray extends EventEmitter { setToolTip() {} setContextMenu() {} destroy() {} }
   const electron = { app, BrowserWindow: Window, ipcMain: Object.assign(ipc, { handle() {} }), Notification, Tray,
     nativeImage: { createFromPath: () => ({ resize() {} }) },
-    nativeTheme: {}, Menu: { buildFromTemplate: () => [], setApplicationMenu() {} },
+    nativeTheme: new EventEmitter(), Menu: { buildFromTemplate: () => [], setApplicationMenu() {} },
     safeStorage: { isEncryptionAvailable: () => false }, net: { fetch: globalThis.fetch },
     powerSaveBlocker: { start: () => 1, stop() {} }, dialog: { showErrorBox: (_title, body) => loaded.reject(new Error(body)) } };
   const load = Module._load;

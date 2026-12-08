@@ -1,6 +1,7 @@
 // 各命令行引擎共用的进程工具：查找可执行文件、启动、逐行读 JSON、可靠地结束进程树。
 import { t as tr } from '../i18n.mjs';
 import { spawn, execFile } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -11,16 +12,13 @@ export const isFile = (p) => {
 };
 
 /** 在 PATH 里按名字找可执行文件（Windows 下依次尝试 .exe / .cmd）。 */
-export function findOnPath(names) {
-  const list = Array.isArray(names) ? names : [names];
+export function findOnPath(name) {
   const exts = isWin ? ['.exe', '.cmd', '.bat'] : [''];
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
-    for (const n of list) {
-      for (const ext of exts) {
-        const p = path.join(dir, n + ext);
-        if (isFile(p)) return p;
-      }
+    for (const ext of exts) {
+      const p = path.join(dir, name + ext);
+      if (isFile(p)) return p;
     }
   }
   return null;
@@ -61,7 +59,7 @@ export function spawnSmart(cmd, args, opts = {}) {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
     ...opts,
-    env: { ...process.env, ...(opts.env || {}) },
+    env: { ...process.env, ...opts.env },
   });
 }
 
@@ -72,11 +70,11 @@ export function killTree(child) {
     execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {
       // 受限的 Windows 环境可能拒绝 taskkill 查询进程树。仍可通过已持有的句柄结束直接子进程。
       if (error && child.exitCode === null && child.signalCode == null) {
-        try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
+        child.kill('SIGKILL');
       }
     });
   } else {
-    try { child.kill('SIGTERM'); } catch { /* 已退出 */ }
+    child.kill('SIGTERM');
   }
 }
 
@@ -84,8 +82,8 @@ export function killTree(child) {
  * npm 安装的命令行在 Windows 上是 .cmd 包装脚本。尽量解析出它真正要运行的 .js 入口，
  * 这样可以直接用 node 启动、避开 cmd.exe 的参数转义。解析不出来就返回 null。
  */
-export function resolveNodeShim(cmdPath, depth = 0) {
-  if (!/\.cmd$/i.test(cmdPath) || depth > 3) return null;
+function resolveNodeShim(cmdPath, depth = 0) {
+  if (!isWin || !/\.cmd$/i.test(cmdPath) || depth > 3) return null;
   let text;
   try { text = fs.readFileSync(cmdPath, 'utf8'); } catch { return null; }
   const dir = path.dirname(cmdPath);
@@ -104,6 +102,11 @@ export function nodeRunner() {
   const sys = findOnPath('node');
   if (sys) return { cmd: sys, env: {} };
   return { cmd: process.execPath, env: process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {} };
+}
+
+export function nodeShimCommand(bin, args) {
+  const entry = resolveNodeShim(bin);
+  return entry ? { ...nodeRunner(), args: [entry, ...args] } : { cmd: bin, args, env: {} };
 }
 
 // CLI / Pi 执行构建、测试时也可能不出声，默认比 API 等得久。显式配置对所有引擎生效。
@@ -135,14 +138,12 @@ export class AbortedError extends Error {
  *    等你回答的时候不算：ctl.hold(promise) 期间暂停计时。
  */
 // inputDelay：过这么多毫秒再写入 stdin（给子进程留出启动时间）
-export function runJsonl({ cmd, args, env, cwd, input = '', inputDelay = 0, keepInput = false, idleMs = IDLE_MS, signal, onEvent, onStderr, onRaw }) {
+export async function runJsonl({ cmd, args, env, cwd, input = '', inputDelay = 0, keepInput = false, idleMs = IDLE_MS, signal, onEvent, onRaw }) {
+  if (signal?.aborted) throw new AbortedError();
+  let child;
+  try { child = spawnSmart(cmd, args, { env, cwd }); }
+  catch (e) { throw new Error(tr('无法启动 {0}：{1}', [path.basename(cmd), e.message])); }
   return new Promise((resolve, reject) => {
-    let child;
-    try {
-      child = spawnSmart(cmd, args, { env, cwd });
-    } catch (e) {
-      return reject(new Error(tr('无法启动 {0}：{1}', [path.basename(cmd), e.message])));
-    }
     let settled = false;
     let finished = false;
     let buf = '';
@@ -162,7 +163,6 @@ export function runJsonl({ cmd, args, env, cwd, input = '', inputDelay = 0, keep
       if (err) reject(err); else resolve(val);
     };
     const onAbort = () => { killTree(child); settle(new AbortedError()); };
-    if (signal?.aborted) return onAbort();
     signal?.addEventListener('abort', onAbort, { once: true });
 
     const onIdle = () => {
@@ -222,8 +222,7 @@ export function runJsonl({ cmd, args, env, cwd, input = '', inputDelay = 0, keep
       touch();
       stderr += d;
       if (stderr.length > 12000) stderr = stderr.slice(-12000);
-      onStderr?.(String(d));
-      for (const l of String(d).split('\n')) if (l.trim()) onRaw?.(`[stderr] ${l.trimEnd()}`);
+      for (const l of d.split('\n')) if (l.trim()) onRaw?.(`[stderr] ${l.trimEnd()}`);
     });
     child.on('error', (e) => settle(new Error(tr('无法启动 {0}：{1}', [path.basename(cmd), e.message]))));
     child.on('close', (code) => {
@@ -236,6 +235,11 @@ export function runJsonl({ cmd, args, env, cwd, input = '', inputDelay = 0, keep
       if (!keepInput) child.stdin.end();
     } else if (inputDelay > 0) inputTimer = setTimeout(() => child.stdin.end(input, 'utf8'), inputDelay);
     else child.stdin.end(input, 'utf8');
+  }).finally(async () => {
+    // Windows 上 taskkill 是异步的。等待直接子进程释放工作目录，必要时用已持有的句柄结束它。
+    if (!isWin || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
+    const fallback = setTimeout(() => child.kill(), 300);
+    try { await once(child, 'exit'); } finally { clearTimeout(fallback); }
   });
 }
 
@@ -249,10 +253,10 @@ export function brief(text, max = 400) {
 export function relPath(p, cwd) {
   if (!p) return '';
   const s = String(p);
-  try {
+  if (cwd) {
     const rel = path.relative(cwd, path.resolve(cwd, s));
     if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel.replace(/\\/g, '/');
-  } catch { /* fallthrough */ }
+  }
   return path.basename(s);
 }
 

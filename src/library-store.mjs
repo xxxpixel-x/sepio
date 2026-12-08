@@ -25,6 +25,6 @@ export function atomicWrite(file, content) {
 }
 
 export function webUrl(v) {
-  try { const url = new URL(v); return ['http:', 'https:'].includes(url.protocol) && !url.password && !url.username ? url.href : ''; }
-  catch { return ''; }
+  const url = typeof v === 'string' && URL.parse(v);
+  return url && ['http:', 'https:'].includes(url.protocol) && !url.password && !url.username ? url.href : '';
 }

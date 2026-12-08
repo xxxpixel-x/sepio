@@ -186,7 +186,7 @@ test('子代理、子任务及已删除会话不会单独列出或读取', (t) =
   f.index.exec("INSERT INTO tasks (task_id, deleted) VALUES ('desktop-deleted', 1)");
   assert.deepEqual(list().map((r) => r.id), ['main']);
   for (const id of ['child', 'worker', 'workflow', 'nested', 'deleted', 'desktop-deleted']) {
-    assert.throws(() => read(id), /找不到这段 ZCode 对话/);
+    assert.throws(() => read(id), { message: /^找不到这段 ZCode 对话/ });
   }
 });
 
@@ -285,6 +285,6 @@ test('坏消息分块可跳过，未知 id 和 SQL 片段不能读到其它会�
   f.db.exec("INSERT INTO message VALUES ('bad-message', 'safe', 0, '{', 1)");
   f.db.exec("INSERT INTO part VALUES ('bad-part', 'user', 'safe', 0, '{', 1)");
   assert.deepEqual(read('safe').entries.map((e) => e.text), ['有效问题']);
-  assert.throws(() => read("' OR 1=1 --"), /找不到这段 ZCode 对话/);
-  assert.throws(() => read(null), /ZCode 会话 id 不对/);
+  assert.throws(() => read("' OR 1=1 --"), { message: /^找不到这段 ZCode 对话/ });
+  for (const id of [null, 42]) assert.throws(() => read(id), /ZCode 会话 id 不对/);
 });

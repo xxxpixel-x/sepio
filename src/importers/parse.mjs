@@ -7,7 +7,7 @@
 //   文字和 Markdown：按「You said:」「ChatGPT said:」「## User」「我：」「豆包：」这类说话人标记切开；认不出就整段作一条
 import { t as tr } from '../i18n.mjs';
 import zlib from 'node:zlib';
-import { brief, toTs } from './common.mjs';
+import { brief, readJsonl, toTs } from './common.mjs';
 
 // ---------- 文字 ----------
 
@@ -43,11 +43,11 @@ function parseText(text, fileTitle) {
   // 至少要有你和 AI 各一处标记，才算认出来了；否则整段作一条
   if (!marks.some((m) => m.role === 'user') || !marks.some((m) => m.role === 'ai')) {
     const t = text.trim();
-    return t ? [{ title: fileTitle || brief(t, 40), sourceLabel: '', entries: [{ key: '0', role: 'ai', text: t, acts: [], ts: 0 }] }] : [];
+    return [{ title: fileTitle || brief(t, 40), sourceLabel: '', entries: [{ key: '0', role: 'ai', text: t, acts: [], ts: 0 }] }];
   }
   const entries = [];
   marks.forEach((m, k) => {
-    const body = [m.rest, ...lines.slice(m.i + 1, marks[k + 1]?.i ?? lines.length)].join('\n').trim();
+    const body = [m.rest, ...lines.slice(m.i + 1, marks[k + 1]?.i)].join('\n').trim();
     if (!body) return;
     const prev = entries.at(-1);
     if (prev?.role === m.role) prev.text += `\n\n${body}`;
@@ -71,7 +71,7 @@ function fromMessages(list, title, sourceLabel = '') {
     if (!role || !text) continue;
     const prev = entries.at(-1);
     if (prev?.role === role) prev.text += `\n\n${text}`;
-    else entries.push({ key: String(entries.length), role, text, acts: [], ts: toTs(m.timestamp || m.created_at || m.create_time || 0) });
+    else entries.push({ key: String(entries.length), role, text, acts: [], ts: toTs(m.timestamp || m.created_at || m.create_time) });
   }
   return entries.length ? { title: title || brief(entries.find((e) => e.role === 'user')?.text, 40), sourceLabel, entries } : null;
 }
@@ -90,7 +90,7 @@ function fromChatGPT(c) {
     const role = m.author?.role;
     const ct = m.content?.content_type;
     const text = (ct === 'text' || ct === 'multimodal_text') ? partsText((m.content.parts || []).filter((p) => typeof p === 'string')).trim() : '';
-    const ts = toTs(m.create_time || 0);
+    const ts = toTs(m.create_time);
     if (m.metadata?.is_visually_hidden_from_conversation) continue;
     if (role === 'user' && text) { ai = null; entries.push({ key: m.id, role: 'user', text, acts: [], ts }); continue; }
     if (role !== 'assistant') continue;
@@ -116,12 +116,12 @@ function fromClaudeAi(c) {
     const text = blocks.filter((b) => b.type === 'text').map((b) => b.text || '').join('\n').trim();
     const acts = blocks.filter((b) => b.type === 'tool_use').map((b) => (b.name === 'web_search' ? tr('搜索：{0}', [brief(b.input?.query, 60)]) : b.name === 'repl' ? tr('运行代码') : '')).filter(Boolean);
     if (!text && !acts.length) continue;
-    entries.push({ key: m.uuid || String(entries.length), role, text, acts, ts: toTs(m.created_at || 0) });
+    entries.push({ key: m.uuid || String(entries.length), role, text, acts, ts: toTs(m.created_at) });
   }
   return entries.length ? { title: c.name || brief(entries[0].text, 40), sourceLabel: 'Claude.ai', entries } : null;
 }
 
-const stripHtml = (h) => String(h || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, '')
+const stripHtml = (h) => h.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, '')
   .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
   .replace(/\n{3,}/g, '\n\n').trim();
 
@@ -254,8 +254,7 @@ export function parseImport(input, fileName = '') {
     } catch { /* 不是 JSON，当文字处理 */ }
   }
   if (/\.jsonl$/i.test(fileName) || /^\{.*\}\s*\n\s*\{/s.test(t)) {
-    const rows = t.split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-    const r = rows.length && fromMessages(rows, fileTitle);
+    const r = fromMessages(readJsonl(t), fileTitle);
     if (r) return [r];
   }
   return parseText(text, fileTitle);

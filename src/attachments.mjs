@@ -40,7 +40,7 @@ export class Attachments {
     if ((process.platform === 'win32' ? name.length : Buffer.byteLength(name)) > 255) throw new Error(tr('文件名不合法'));
     if (typeof data !== 'string') throw new Error(tr('附件数据不合法'));
     if (data.length > 4 * Math.ceil(50 * MB / 3)) throw new Error(tr('单个文件不能超过 50 MB'));
-    if (data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data) || /\s/.test(data)) throw new Error(tr('附件数据不合法'));
+    if (data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error(tr('附件数据不合法'));
     const bytes = Buffer.from(data, 'base64');
     const mime = imageType(bytes);
     if (mime && bytes.length > 5 * MB) throw new Error(tr('单张图片不能超过 5 MB'));

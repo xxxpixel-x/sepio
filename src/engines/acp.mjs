@@ -1,10 +1,8 @@
 import os from 'node:os';
 import path from 'node:path';
-import { channel } from 'node:diagnostics_channel';
-import { once } from 'node:events';
 import { t as tr } from '../i18n.mjs';
 import { insideDir } from '../paths.mjs';
-import { editActivity, AbortedError, brief, findOnPath, isFile, isWin, nodeRunner, relPath, resolveNodeShim, runJsonl } from './proc.mjs';
+import { editActivity, AbortedError, brief, findOnPath, isFile, isWin, nodeRunner, relPath, nodeShimCommand, runJsonl } from './proc.mjs';
 import { usageOf } from './usage-fields.mjs';
 
 export const meta = {
@@ -65,8 +63,7 @@ export function resolveCommand(command, args = []) {
     const runner = nodeRunner();
     return { ...runner, args: argv, bin: runner.cmd };
   }
-  const entry = isWin && resolveNodeShim(bin);
-  return entry ? { ...nodeRunner(), args: [entry, ...argv], bin } : { cmd: bin, args: argv, env: {}, bin };
+  return { ...nodeShimCommand(bin, argv), bin };
 }
 
 export function parseModels(source) {
@@ -99,23 +96,6 @@ const initParams = {
 const rpc = (fields) => ({ jsonrpc: '2.0', ...fields });
 const methodMissing = () => ({ code: -32601, message: tr('这里不支持这个请求') });
 const exitError = ({ code, stderr }) => new Error(tr('ACP 进程已退出（{0}）：{1}', [code ?? '?', brief(stderr, 300)]));
-
-function startTransport(options) {
-  if (!isWin) return runJsonl(options);
-  // taskkill /T can be denied on managed Windows machines. Retain the
-  // direct child handle during this synchronous spawn for a native fallback.
-  const spawns = channel('child_process');
-  let child;
-  const capture = (event) => { child = event.process; };
-  spawns.subscribe(capture);
-  let running;
-  try { running = runJsonl(options); } finally { spawns.unsubscribe(capture); }
-  return running.finally(async () => {
-    if (!child?.pid || child.exitCode !== null || child.signalCode) return;
-    const fallback = setTimeout(() => child.kill(), 300);
-    try { await once(child, 'exit'); } finally { clearTimeout(fallback); }
-  });
-}
 
 // runJsonl exposes its controller on the first incoming line. Send initialize as
 // initial input, and use our abort controller even if the child never writes.
@@ -171,7 +151,7 @@ async function withAgent(resolved, { cwd, signal, idleMs, onRaw, timeoutMs = 150
   };
   signal?.addEventListener('abort', abort, { once: true });
   const init = request('initialize', initParams);
-  const child = startTransport({
+  const child = runJsonl({
     ...resolved, cwd, keepInput: true, signal: controller.signal, idleMs, onRaw, onEvent,
     input: [rpc({ id: nextId, method: 'initialize', params: initParams })],
   }).then((result) => { close(exitError(result)); return result; }, (err) => { close(err); return { error: err }; });
@@ -347,7 +327,7 @@ export async function runTurn({ acp, system, prompt, model, cwd = process.cwd(),
         activeSessionId = session?.sessionId || sessionId;
         resumed = true;
       } catch (err) {
-        throw Object.assign(new Error(tr('ACP 接不上上次的会话：{0}', [brief(err.message || '', 200)])), { resumeFailed: true });
+        throw Object.assign(new Error(tr('ACP 接不上上次的会话：{0}', [brief(err.message, 200)])), { resumeFailed: true });
       }
     }
     if (!activeSessionId) {

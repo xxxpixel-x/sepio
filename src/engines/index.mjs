@@ -42,12 +42,12 @@ const cli = (module) => ({
   builtin: true,
   owns: (id) => id === module.meta.id,
   instances: () => [module.meta],
-  options: (s) => ({ binOverride: s.paths?.[module.meta.id] || '' }),
+  options: (s) => ({ binOverride: s.paths[module.meta.id] || '' }),
 });
 
 const OPENAI_PREFIX = 'openai:';
 const ACP_PREFIX = 'acp:';
-const customAcpOf = (s, id) => (s.customAcp || []).find((c) => c.id === id) || null;
+const customAcpOf = (s, id) => s.customAcp.find((c) => c.id === id) || null;
 
 const providerOf = (s, id) => s.providers.find((p) => p.id === id) || null;
 
@@ -57,7 +57,7 @@ const ENGINES = [
     // 也给 Claude Code 用的接口；每个接口一个独立的配置目录，不动你本机的 Claude Code 设置
     sources: (s) => s.providers.filter((p) => p.claudeCode && p.anthropicUrl),
     options: (s, id, { source, dataDir }) => ({
-      binOverride: s.paths?.[claudeCode.meta.id] || '',
+      binOverride: s.paths[claudeCode.meta.id] || '',
       sessionHome: path.join(dataDir, 'sessions', 'claude-code'),
       ...(source ? { source: claudeCodeSource(s, source), configDir: path.join(dataDir, 'claude-code', source) } : {}),
     }),
@@ -68,7 +68,7 @@ const ENGINES = [
   {
     module: acp,
     owns: (id) => typeof id === 'string' && id.startsWith(ACP_PREFIX),
-    instances: (s) => (s.customAcp || []).map((c) => ({
+    instances: (s) => s.customAcp.map((c) => ({
       ...acp.meta, id: ACP_PREFIX + c.id, acpId: c.id, label: c.name || tr('自定义 AI（ACP）'),
       defaultName: c.name || 'ACP', color: c.color || acp.meta.color,
     })),
@@ -113,12 +113,11 @@ function claudeCodeSource(s, id) {
 /** 需要在设置里填“程序位置”的引擎 id（给 settings 用，避免它自己写死一份）。 */
 export const CLI_ENGINE_IDS = ENGINES.filter((e) => e.module.meta.kind === 'cli').map((e) => e.module.meta.id);
 
-export const supportsPrivateSessions = (id) => !!ENGINES.find((e) => e.owns(id))?.module.meta.privateSessions;
+const entryOf = (id) => ENGINES.find((e) => e.owns(id));
+export const supportsPrivateSessions = (id) => !!entryOf(id)?.module.meta.privateSessions;
 
 export function createRegistry(settings, { mock: mockMode = false, extensions = null, acpChatApproval, onAcpWarning } = {}) {
   const cache = new Map(); // engineId -> { at, status }
-
-  const entryOf = (engineId) => ENGINES.find((e) => e.owns(engineId)) || null;
 
   function moduleOf(engineId) {
     if (mockMode) return mock;
@@ -127,7 +126,7 @@ export function createRegistry(settings, { mock: mockMode = false, extensions = 
 
   function optionsFor(engineId, source) {
     if (mockMode) return {};
-    return entryOf(engineId)?.options(settings.get(), engineId, { source, dataDir: settings.dir || '.' }) || {};
+    return entryOf(engineId).options(settings.get(), engineId, { source, dataDir: settings.dir });
   }
 
   // 可选的模型来源（只给界面和成员校验看名字，不带 key）
@@ -190,6 +189,7 @@ export function createRegistry(settings, { mock: mockMode = false, extensions = 
       ...(meta.mcp && { mcp: resolved.mcp, readonlyMcp: resolved.readonlyMcp }),
     };
   }
+  // readonlyMcp 只能取自扩展管理器，剔除调用方同名字段。
   function runTurn(engineId, { source, skills, mcp, readonlyMcp, onWriteTracking, ...opts }) {
     const mod = moduleOf(engineId);
     if (!mod) throw new Error(tr('未知的 AI 类型：{0}', [engineId]));
@@ -200,7 +200,7 @@ export function createRegistry(settings, { mock: mockMode = false, extensions = 
     if (opts.noTools) {
       opts.readOnlyDirs = [];
     } else {
-      Object.assign(opts, extensionOptionsFor(engineId, { skills, mcp, readonlyMcp, access: opts.access }));
+      Object.assign(opts, extensionOptionsFor(engineId, { skills, mcp, access: opts.access }));
     }
     if (mod === acp) {
       opts.onApproval = acpChatApproval?.(opts.signal, opts.onApproval) || opts.onApproval;
@@ -226,15 +226,14 @@ export function createRegistry(settings, { mock: mockMode = false, extensions = 
   }
 
   // 演示模式下 moduleOf 拿到的是演示引擎（meta 里没有 kind / resume），自然都是 false
-  const isApi = (engineId) => moduleOf(engineId)?.meta?.kind === 'api';
+  const isApi = (engineId) => moduleOf(engineId)?.meta.kind === 'api';
   const supportsImages = (engineId, model, source) => !!moduleOf(engineId)?.meta.images && supportsModelImages(optionsFor(engineId, source).conn, model);
-  const supportsResume = (engineId) => !!moduleOf(engineId)?.meta?.resume;
+  const supportsResume = (engineId) => !!moduleOf(engineId)?.meta.resume;
   // 能不能在运行命令前停下来问你（runTurn 收到 onApproval 时）
-  const supportsApproval = (engineId) => !!moduleOf(engineId)?.meta?.approvals;
+  const supportsApproval = (engineId) => !!moduleOf(engineId)?.meta.approvals;
   // 演示模式也按真实引擎判断，导入流程和正式版一致（演示引擎会忽略会话 ID）
   const continuesImports = (engineId) => !!entryOf(engineId)?.module.meta.continuesImports;
 
-  const supportsPrivateSessions = (engineId) => !!entryOf(engineId)?.module.meta.privateSessions;
   const supportsReadOnlyDirs = (engineId) => !!entryOf(engineId)?.module.meta.readOnlyDirs;
   const supportsNoTools = (engineId) => !!entryOf(engineId)?.module.meta.noTools;
 

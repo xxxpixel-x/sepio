@@ -25,7 +25,7 @@ export function createMemoryService(host) {
   let timer = null, timerClock, firstPendingAt = null, backingOff = false;
   let failStreak = 0;
 
-  const autoEnabled = () => host.memoryAuto && host.auto !== false;
+  const autoEnabled = () => host.memoryAuto && host.auto;
   const stopped = () => host.deleting || host.deleted || host.closing || host.archived;
   const changed = () => host.emit({ type: 'memory_changed' });
   const mutableArchive = m => m.kind === 'import' || m.decisionRevision || m.changes?.length;
@@ -78,25 +78,22 @@ export function createMemoryService(host) {
       const explicit = host.members.find((m) => m.id === host.writerId);
       if (explicit) return { writer: explicit, source: 'space', error: null };
     }
-    const settings = host.registry.settings?.get?.();
-    const org = settings?.memoryOrganizer;
-    if (org?.engine) {
+    const settings = host.registry.settings.get();
+    const org = settings.memoryOrganizer;
+    if (org) {
       const isMock = host.registry.list().some((e) => e.label?.startsWith('演示') || e.label?.startsWith('Demo'));
       if (org.engine === 'gemini') {
-        if (!isMock && !settings.gemini?.apiKey) {
+        if (!isMock && !settings.gemini.apiKey) {
           return { writer: null, source: 'global', error: tr('全局记忆整理模型（Gemini API）未配置 API key，请在设置中检查') };
         }
-        return { writer: { id: 'global:gemini', name: 'Gemini', engine: 'gemini', model: org.model || '' }, source: 'global', error: null };
+        return { writer: { id: 'global:gemini', name: 'Gemini', engine: 'gemini', model: org.model }, source: 'global', error: null };
       }
-      if (org.engine.startsWith('openai:')) {
-        const pid = org.engine.slice('openai:'.length);
-        const provider = (settings.providers || []).find((p) => p.id === pid);
-        if (!provider || (!isMock && !provider.baseUrl?.trim())) {
-          return { writer: null, source: 'global', error: tr('全局记忆整理模型指定的接口已失效，请在设置中重新选择') };
-        }
-        return { writer: { id: `global:${org.engine}`, name: provider.name || 'AI', engine: org.engine, model: org.model || provider.model || '' }, source: 'global', error: null };
+      const pid = org.engine.slice('openai:'.length);
+      const provider = settings.providers.find((p) => p.id === pid);
+      if (!provider || (!isMock && !provider.baseUrl?.trim())) {
+        return { writer: null, source: 'global', error: tr('全局记忆整理模型指定的接口已失效，请在设置中重新选择') };
       }
-      return { writer: null, source: 'global', error: tr('全局记忆整理模型配置无效，请在设置中重新选择') };
+      return { writer: { id: `global:${org.engine}`, name: provider.name || 'AI', engine: org.engine, model: org.model || provider.model || '' }, source: 'global', error: null };
     }
     const first = host.members[0] || null;
     return { writer: first, source: 'first', error: null };
@@ -158,7 +155,7 @@ export function createMemoryService(host) {
       if (view.kind === 'user') userCount++;
       chars += view.text.length + view.changes.join(' ').length;
     }
-    const upto = host.recap?.uptoSeq || 0;
+    const upto = host.recap.uptoSeq;
     const needsRecap = host.recapTargetSeq > upto && host.messages(upto).some(m => m.seq <= host.recapTargetSeq && visible(m));
     const hasHandoffs = host.pendingHandoffNotes.length > 0;
     const meetsThreshold = userCount >= host.memoryMinUserMessages || chars >= host.memoryMinChars || count >= 40 || retrySeqs.length > 0;
@@ -287,8 +284,7 @@ export function createMemoryService(host) {
   function recordOrganizerRun(record, uptoSeq) {
     const log = { at: record.at, memberId: record.writerId, fromSeq: record.fromSeq, toSeq: record.toSeq,
       recapUptoSeq: record.recapUptoSeq ?? uptoSeq, usage: record.usage ?? null,
-      ...(record.durationMs != null ? { durationMs: record.durationMs } : {}),
-      ...(record.toolCalls != null ? { toolCalls: record.toolCalls } : {}) };
+      durationMs: record.durationMs, toolCalls: record.toolCalls };
     if (record.error) log.error = record.error;
     host.organizeLogs.push(log);
     host.organizeLogs.splice(0, Math.max(0, host.organizeLogs.length - 100));
@@ -298,7 +294,7 @@ export function createMemoryService(host) {
   function applyAction(entryId, body = {}) {
     if (host.deleting || host.deleted) throw Object.assign(new Error(tr('这个空间正在删除，请稍等')), { status: 409 });
     if (host.archived) throw Object.assign(new Error(tr('空间已归档')), { status: 409 });
-    if (!Number.isSafeInteger(entryId) || entryId < 1) throw Object.assign(new Error(tr('条目编号不合法')), { status: 400 });
+    if (typeof entryId !== 'number') throw Object.assign(new Error(tr('条目编号不合法')), { status: 400 });
     const action = typeof body?.action === 'string' ? body.action.trim() : '';
     const result = manualRecord(action, entryId, memory.entries(), body);
     if (!result.ok) throw Object.assign(new Error(result.reason), { status: result.status });
@@ -320,8 +316,8 @@ export function createMemoryService(host) {
     return {
       writerId: resolved.writer?.id || null,
       writerSource: resolved.source,
-      organizerError: resolved.error || null,
-      memoryAuto: host.auto !== false,
+      organizerError: resolved.error,
+      memoryAuto: host.auto,
       organizing: !!run,
       lastSeq: memory.lastSeq,
       latestId: memory.latestId,
@@ -372,7 +368,7 @@ export function createMemoryService(host) {
     writeRecords(() => {
       for (const round of runs) {
         recordPlanDecisions(memory, round);
-        recordApproved(host.memoryTasks?.(round) || round.tasks || []);
+        recordApproved(host.memoryTasks(round));
         recordRoundSummary(round);
       }
       memory.restoreMarkdown();

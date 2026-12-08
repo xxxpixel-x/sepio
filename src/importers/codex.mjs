@@ -5,7 +5,7 @@ import { t as tr } from '../i18n.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { EntryBuilder, readJsonl, readEdges, relTo, brief, toTs } from './common.mjs';
+import { EntryBuilder, readDir, readJsonl, readEdges, relTo, brief, toTs } from './common.mjs';
 
 export const meta = { id: 'codex', label: 'Codex', engine: 'codex' };
 
@@ -16,8 +16,7 @@ const FILE_RE = /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 function files() {
   const out = [];
   const walk = (dir, depth) => {
-    let items = [];
-    try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const items = readDir(dir, { withFileTypes: true });
     for (const d of items) {
       const p = path.join(dir, d.name);
       if (d.isDirectory() && depth < 3) walk(p, depth + 1);
@@ -28,7 +27,7 @@ function files() {
   return out;
 }
 
-const idOf = (file) => path.basename(file).match(FILE_RE)?.[1] || '';
+const idOf = (file) => path.basename(file).match(FILE_RE)[1];
 
 /** 会话标题：session_index.jsonl 里同一个 id 可能出现多次，取最后一次。 */
 function titles() {

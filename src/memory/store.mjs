@@ -5,13 +5,13 @@ import { appendLines as appendBytes, atomicWrite } from '../persistence.mjs';
 import { estimateTokens, tokenize, unroundedTokens } from './tokens.mjs';
 import { TYPES, isUserMandatory, isWorkerMandatory, normPath } from './rules.mjs';
 
-const firstLayer = (e) => !!TYPES[e.type]?.firstLayer;
+const firstLayer = (e) => !!TYPES[e.type].firstLayer;
 const validId = (id) => Number.isSafeInteger(id) && id > 0;
 const ascending = (a, b) => a.id - b.id;
 const join = (items) => items.join(tr('、'));
 const idsText = (ids) => join(ids.map((id) => '#' + id));
-const taskIds = (e) => new Set([e.task, ...(e.source?.tasks || []).map((ref) => ref.split('/')[0])].filter(Boolean));
-const entryFiles = (e) => [...new Set([...(e.files || []), ...(e.source?.files || [])].map(normPath).filter(Boolean))];
+const taskIds = (e) => new Set([e.task, ...(e.source.tasks || []).map((ref) => ref.split('/')[0])].filter(Boolean));
+const entryFiles = (e) => [...new Set([...(e.files || []), ...(e.source.files || [])].map(normPath).filter(Boolean))];
 const isText = (s) => typeof s === 'string';
 const optionalList = (items, valid) => items == null || (Array.isArray(items) && items.every(valid));
 const number = (v) => Number.isFinite(v) && v >= 0 ? v : 0;
@@ -35,7 +35,8 @@ function organizerFeedback({ retrySeqs, lastRejected }) {
   return { retrySeqs: seqs, lastRejected: summaries };
 }
 
-export const isRetractRecord = (r) => !!(r && typeof r === 'object' && !Array.isArray(r) && validId(r.id)
+const isRetract = (r) => r.type == null;
+const validRetractRecord = (r) => !!(r && typeof r === 'object' && !Array.isArray(r) && validId(r.id)
   && r.type == null && Array.isArray(r.retracts) && r.retracts.length > 0 && r.retracts.every(validId)
   && (r.seqAt == null || (Number.isSafeInteger(r.seqAt) && r.seqAt >= 0)));
 
@@ -85,8 +86,10 @@ function recordSnapshot(stat, lines, previous) {
       if (Array.isArray(row.source?.messages)) {
         for (const seq of row.source.messages) if (validId(seq)) maxMessageSeq = Math.max(maxMessageSeq, seq);
       }
-      if (isRetractRecord(row)) maxMessageSeq = Math.max(maxMessageSeq, row.seqAt || 0);
-      if (!validEntry(row) && !isRetractRecord(row)) throw new Error(tr('记录格式不对'));
+      if (isRetract(row)) {
+        if (!validRetractRecord(row)) throw new Error(tr('记录格式不对'));
+        maxMessageSeq = Math.max(maxMessageSeq, row.seqAt || 0);
+      } else if (!validEntry(row)) throw new Error(tr('记录格式不对'));
       candidates.push(row);
     } catch (e) { console.warn(tr('跳过无法读取的记录 {0}：{1}', ['entries.jsonl', e.message])); }
   }
@@ -96,18 +99,14 @@ function recordSnapshot(stat, lines, previous) {
   const businessIds = new Set(previous?.business.map((e) => e.id));
   for (const row of candidates) {
     if (seenIds.has(row.id)) continue;
-    if (isRetractRecord(row)) {
+    if (isRetract(row)) {
       if (row.retracts.some((targetId) => targetId >= row.id || !businessIds.has(targetId))) {
         console.warn(tr('跳过无法读取的记录 {0}：{1}', ['entries.jsonl', tr('记录格式不对')]));
         continue;
       }
-      seenIds.add(row.id);
-      records.push(row);
-    } else {
-      seenIds.add(row.id);
-      businessIds.add(row.id);
-      records.push(row);
-    }
+    } else businessIds.add(row.id);
+    seenIds.add(row.id);
+    records.push(row);
   }
   return deepFreeze({ stat, records, maxId, maxMessageSeq, business: withStatus(records) });
 }
@@ -137,14 +136,14 @@ function appendLines(file, rows) {
 function withStatus(rawRecords) {
   const retracted = new Map();
   for (const r of rawRecords) {
-    if (!isRetractRecord(r)) continue;
+    if (!isRetract(r)) continue;
     for (const id of r.retracts) {
       if (!retracted.has(id)) retracted.set(id, { id: r.id, seqAt: number(r.seqAt), addedAt: number(r.addedAt) });
     }
   }
   const replaced = new Map(), resolved = new Map();
   for (const r of rawRecords) {
-    if (isRetractRecord(r)) continue;
+    if (isRetract(r)) continue;
     for (const id of r.supersedes || []) replaced.set(id, r.id);
     if (!retracted.has(r.id)) {
       for (const id of r.resolves || []) resolved.set(id, r.id);
@@ -152,7 +151,7 @@ function withStatus(rawRecords) {
   }
   const business = [];
   for (const r of rawRecords) {
-    if (isRetractRecord(r)) continue;
+    if (isRetract(r)) continue;
     const ret = retracted.get(r.id);
     if (ret) {
       business.push({ ...r, status: 'retracted', by: ret.id, retractedSeqAt: ret.seqAt, retractedAt: ret.addedAt });
@@ -195,11 +194,11 @@ function statusText(e) {
   return tr('有效');
 }
 
-function correctionsOf(r, include = () => true, byId = null) {
-  if (isRetractRecord(r)) {
+function correctionsOf(r, include, byId) {
+  if (isRetract(r)) {
     return r.retracts.filter(include).map((id) => {
-      const target = byId?.get(id);
-      const reopened = (target?.resolves || []).filter((qid) => byId?.get(qid)?.status === 'active');
+      const target = byId.get(id);
+      const reopened = (target.resolves || []).filter((qid) => byId.get(qid)?.status === 'active');
       const base = tr('#{0} 撤回 #{1}', [r.id, id]);
       return reopened.length ? base + tr('（{0} 重新待处理）', [idsText(reopened)]) : base;
     });
@@ -232,13 +231,13 @@ function globalRows(rawRecords, business, cutoff) {
   for (const e of base) {
     if (firstLayer(e) && e.status === 'active') {
       const current = byId.get(e.id);
-      rows.push({ e, text: entryLine(e), active: current?.status === 'active', mandatory: current?.status === 'active' && isUserMandatory(e) });
+      rows.push({ e, text: entryLine(e), active: current.status === 'active', mandatory: current.status === 'active' && isUserMandatory(e) });
     }
   }
   const first = new Set(business.filter(firstLayer).map((e) => e.id));
   for (const r of rawRecords) {
     if (r.id <= cutoff) continue;
-    if (isRetractRecord(r)) {
+    if (isRetract(r)) {
       const lines = correctionsOf(r, (id) => first.has(id), byId);
       if (lines.length) rows.push({ e: r, text: lines.join('\n'), isCorrection: true, active: true, mandatory: true });
       continue;
@@ -248,8 +247,8 @@ function globalRows(rawRecords, business, cutoff) {
     if (firstLayer(r)) lines.unshift(entryLine(r));
     if (lines.length) {
       const current = byId.get(r.id);
-      rows.push({ e: r, text: lines.join('\n'), active: current?.status === 'active' || lines.length > (firstLayer(r) ? 1 : 0),
-        mandatory: current?.status === 'active' && isUserMandatory(r) });
+      rows.push({ e: r, text: lines.join('\n'), active: current.status === 'active' || lines.length > (firstLayer(r) ? 1 : 0),
+        mandatory: current.status === 'active' && isUserMandatory(r) });
     }
   }
   return rows;
@@ -277,7 +276,7 @@ function workerRows(active, task) {
   for (const e of active) if (e.type === 'result' && task.deps?.includes(e.task)) latest.set(e.task, e);
   section(2, tr('前置任务的结果'), [...latest.values()]);
   const taskFiles = new Set((task.files || []).map(normPath).filter(Boolean));
-  const candidates = active.filter((e) => !used.has(e.id) && (!e.scope || e.scope === task.id) && TYPES[e.type]?.workerRelated);
+  const candidates = active.filter((e) => !used.has(e.id) && (!e.scope || e.scope === task.id) && TYPES[e.type].workerRelated);
   const scores = new Map(ranked(active, task.text).map(({ entry, score }) => [entry.id, score]));
   const fileMatch = (e) => entryFiles(e).some((f) => taskFiles.has(f)) ? 1 : 0;
   candidates.sort((a, b) => fileMatch(b) - fileMatch(a) || (scores.get(b.id) || 0) - (scores.get(a.id) || 0) || b.id - a.id);
@@ -298,7 +297,7 @@ function rowText(rows) {
 
 function fit(rows, budget, query, { sectioned = false } = {}) {
   if (!Number.isFinite(budget) || estimateTokens(rowText(rows)) <= budget) return rows;
-  const businessRows = rows.filter((r) => !isRetractRecord(r.e)).map((r) => r.e);
+  const businessRows = rows.filter((r) => !isRetract(r.e)).map((r) => r.e);
   const scores = new Map(ranked(businessRows, query).map(({ entry, score }) => [entry.id, score]));
   const kept = new Set(), headings = new Set();
   let left = Math.floor(budget);
@@ -313,7 +312,7 @@ function fit(rows, budget, query, { sectioned = false } = {}) {
   if (sectioned) {
     const groups = new Map();
     for (const r of rows) {
-      const sec = r.section ?? 0;
+      const sec = r.section;
       if (!groups.has(sec)) groups.set(sec, []);
       groups.get(sec).push(r);
     }
@@ -431,7 +430,7 @@ export function openMemory(dir, { deferRestore = false } = {}) {
           const fromBase = byEntryId.get(r.id)?.text.split('\n') || [];
           const lines = new Set([...fromBase, ...corrs]);
           const text = [...lines].filter(Boolean).join('\n');
-          const hasCorr = corrs.length > 0 || isRetractRecord(r);
+          const hasCorr = corrs.length > 0 || isRetract(r);
           return { e: r, text, section: hasCorr ? 0 : 1, mandatory: hasCorr, active: true };
         }).filter((r) => r.text);
         sectioned = true;
@@ -450,7 +449,7 @@ export function openMemory(dir, { deferRestore = false } = {}) {
       const mandatoryCount = selected.filter((r) => r.mandatory).length;
       const kept = fit(selected, budget, query, { sectioned });
       const keptMandatory = kept.filter((r) => r.mandatory).length;
-      const activeIds = selected.filter((r) => r.active !== false).map((r) => r.e.id).sort((a, b) => a - b);
+      const activeIds = selected.filter((r) => r.active).map((r) => r.e.id).sort((a, b) => a - b);
       const mandatoryIds = selected.filter((r) => r.mandatory).map((r) => r.e.id).sort((a, b) => a - b);
       return {
         text: rowText(kept),
@@ -469,7 +468,7 @@ export function openMemory(dir, { deferRestore = false } = {}) {
     const current = rows.filter((e) => e.status === 'active');
     const one = () => renderWithIds({ layer: 1, task, budget, query }, snap).text;
     const two = () => directory(current, { includeFiles });
-    const three = () => details(rows, ids, (seq) => validId(seq) && fs.existsSync(msgFile(seq)));
+    const three = () => details(rows, ids, (seq) => fs.existsSync(msgFile(seq)));
     if (layer === 1) return one();
     if (layer === 2) return two();
     if (layer === 3) return three();
@@ -536,7 +535,7 @@ export function openMemory(dir, { deferRestore = false } = {}) {
       const target = business.find((e) => e.id === targetId);
       if (!target) throw Object.assign(new Error(tr('条目 #{0} 不存在', [targetId])), { status: 404 });
       if (target.status === 'retracted') {
-        const control = records.find((r) => isRetractRecord(r) && r.retracts.includes(targetId));
+        const control = records.find((r) => isRetract(r) && r.retracts.includes(targetId));
         return { already: true, control, entry: target };
       }
       const control = {
@@ -572,12 +571,12 @@ export function openMemory(dir, { deferRestore = false } = {}) {
       const byId = new Map(business.map((e) => [e.id, e]));
       const base = withStatus(records.filter((r) => r.id <= cutoff));
       let count = 0;
-      for (const e of base) if (firstLayer(e) && e.status === 'active' && byId.get(e.id)?.status !== 'active') count++;
+      for (const e of base) if (firstLayer(e) && e.status === 'active' && byId.get(e.id).status !== 'active') count++;
       for (const r of records) {
         if (r.id <= cutoff) continue;
-        if (isRetractRecord(r)) {
-          if (r.retracts.some((id) => firstLayer(byId.get(id) || {}))) count++;
-        } else if (firstLayer(r) && byId.get(r.id)?.status !== 'active') {
+        if (isRetract(r)) {
+          if (r.retracts.some((id) => firstLayer(byId.get(id)))) count++;
+        } else if (firstLayer(r) && byId.get(r.id).status !== 'active') {
           count++;
         }
       }

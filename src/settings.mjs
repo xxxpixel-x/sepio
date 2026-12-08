@@ -66,7 +66,7 @@ export function acpLaunch(c) {
  * @param opts.pathKeys   需要“程序位置”的引擎 id 列表
  * @param opts.protect / unprotect   API key 的加密 / 解密
  */
-export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain: s }), unprotect = (o) => o?.plain ?? '' } = {}) {
+export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain: s }), unprotect = (o) => o.plain ?? '' } = {}) {
   const DEFAULTS = defaults(pathKeys);
   let data = structuredClone(DEFAULTS);
   let settingsCorrupt = null, settingsReadError = null;
@@ -111,12 +111,12 @@ export function createSettings(file, { pathKeys = [], protect = (s) => ({ plain:
       language: ['system', 'zh', 'en'].includes(raw.language) ? raw.language : 'system',
       notify: raw.notify !== false,
       keepAwake: raw.keepAwake !== false,
-      paths: { ...DEFAULTS.paths, ...(raw.paths || {}) },
+      paths: { ...DEFAULTS.paths, ...raw.paths },
       gemini: { baseUrl: raw.gemini?.baseUrl || '', ...decodeKey(raw.gemini?.apiKey) },
       providers: (raw.providers || []).map(({ contextWindow, disabledImages, rawKey, keyCorrupt, ...p }) => ({ ...p, ...decodeKey(p.apiKey),
         ...(Array.isArray(disabledImages) && { disabledImages: [...new Set(disabledImages.filter(m => typeof m === 'string' && m))] }),
         ...(validWindow(contextWindow) ? { contextWindow } : {}) })),
-      customAcp: Array.isArray(raw.customAcp) ? raw.customAcp : [],
+      customAcp: raw.customAcp ?? [],
     };
   }
   function readSettings() {

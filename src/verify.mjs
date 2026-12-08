@@ -98,5 +98,5 @@ export async function runChecks({ cwd, commands, timeout = 600_000, signal }) {
 }
 
 export function sameFailure(a, b) {
-  return !!a?.sig && a.code !== 0 && b?.code !== 0 && a.cmd === b?.cmd && a.sig === b.sig;
+  return !!a?.sig && a.code !== 0 && b.code !== 0 && a.cmd === b.cmd && a.sig === b.sig;
 }

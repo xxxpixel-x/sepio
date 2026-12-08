@@ -66,9 +66,9 @@ export async function runAgentTurn(registry, member, {
     onWritePath: edited,
     onDelta: (t) => { sink.text = (sink.text || '') + t; onDelta?.(t); },
     onActivity: (a) => {
-      if (a?.kind === 'edit') edited(a.path);
-      if (a?.kind === 'command' || a?.kind === 'tool') writeTrace.ranCommand = true;
-      if (a?.kind === 'command') {
+      if (a.kind === 'edit') edited(a.path);
+      if (a.kind === 'command' || a.kind === 'tool') writeTrace.ranCommand = true;
+      if (a.kind === 'command') {
         const cmd = String(a.command || String(a.label || '').replace(/^(?:运行|Run)\s+/i, '')).trim().slice(0, 80);
         if (cmd && (sink.actions?.length || 0) < 5 && !sink.actions?.includes(cmd)) (sink.actions ||= []).push(cmd);
       }

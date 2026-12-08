@@ -18,12 +18,13 @@ async function turnModel(runtime, { provider, conn, model, effort }) {
   }
   const id = model || conn.model;
   const source = `sepio-${conn.id}`;
+  const contextWindow = conn.contextWindow || 128000;
   runtime.registerProvider(source, {
     baseUrl: conn.baseUrl.trim(), api: 'openai-completions',
     models: [{
       id, name: id, input: supportsModelImages(conn, id) ? ['text', 'image'] : ['text'], reasoning: !!effort && effort !== 'off',
       // registerProvider 要求完整的模型描述，沿用 pi 自定义接口的默认值。
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: conn.contextWindow || 128000, maxTokens: Math.min(16384, Math.floor((conn.contextWindow || 128000) / 2)),
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow, maxTokens: Math.min(16384, Math.floor(contextWindow / 2)),
     }],
   });
   // 本地免鉴权接口也需要一个非空占位符才能经过 pi 的鉴权预检。
@@ -61,12 +62,12 @@ export async function createSession(options) {
   const model = await turnModel(modelRuntime, options);
   if (!model) throw new Error(tr('找不到模型 {0}', [options.model || '']));
   const settingsManager = pi.SettingsManager.inMemory({
-    shellPath: shell.shellPath, cacheWarming: 'off', enableInstallTelemetry: false,
+    shellPath: shell?.shellPath, cacheWarming: 'off', enableInstallTelemetry: false,
     retry: { enabled: true, maxRetries: 2 }, // pi 只重试限流、5xx、网络这类可以重试的错误
     images: { blockImages: !options.provider && !model.input.includes('image') },
   });
   const extensionFactories = [permissionExtension({ ...options, paths })];
-  const useMcp = Object.keys(mcp || {}).length > 0;
+  const useMcp = Object.keys(mcp).length > 0;
   if (useMcp) extensionFactories.push(await mcpExtension(mcp, agentDir));
   const resourceLoader = new pi.DefaultResourceLoader({
     cwd, agentDir, settingsManager, extensionFactories, noExtensions: true, noSkills: true,

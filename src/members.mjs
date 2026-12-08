@@ -17,7 +17,7 @@ const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
  */
 function sourceOf(m, engine, name) {
   if (!engine.sources) return null;
-  const choices = engine.sourceChoices || [];
+  const choices = engine.sourceChoices;
   const id = str(m.source, 40);
   if (id) {
     const found = choices.find((c) => c.id === id);

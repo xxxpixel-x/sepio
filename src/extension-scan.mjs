@@ -4,7 +4,7 @@ import { safeId } from './library-store.mjs';
 
 function tryRead(fn, fallback) { try { return fn(); } catch { return fallback; } }
 export const readText = file => tryRead(() => fs.readFileSync(file, 'utf8'), '');
-const json = file => tryRead(() => JSON.parse(readText(file)), {});
+const json = file => tryRead(() => JSON.parse(fs.readFileSync(file, 'utf8')), {});
 export const dirs = root => tryRead(() => fs.readdirSync(root).filter(name => tryRead(() => fs.statSync(path.join(root, name)).isDirectory(), false)), []);
 export const hasSkill = dir => tryRead(() => fs.statSync(path.join(dir, 'SKILL.md')).isFile(), false);
 const unquote = v => v?.trim().replace(/^(['"])(.*)\1$/, '$2');

@@ -48,8 +48,6 @@ export class Store {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  get lastRecovery() { return this.recoveryIssues; }
-  get lastCorrupt() { return this.corruptRecords; }
 
   file(id) {
     assertSpaceId(id);

@@ -7,8 +7,6 @@ import { atomicWrite, readJsonFile, safeId, webUrl } from './library-store.mjs';
 import { parseMarkdown, roleMarkdown, teamMarkdown } from './role-markdown.mjs';
 import { MAX_PERSONA } from './members.mjs';
 
-const builtinRoles = new Map(BUILTIN_ROLES.map(r => [r.id, r]));
-const builtinTeams = new Map(BUILTIN_TEAMS.map(r => [r.id, r]));
 const loc = (v, lang = getLanguage()) => typeof v === 'string' ? v : v?.[lang === 'zh' ? 'zh' : 'en'] || '';
 const fail = () => { throw new Error(tr('角色卡或团队的内容无效')); };
 function string(v, max, required = false) {
@@ -76,6 +74,8 @@ function coordinator(v, members) {
   return n;
 }
 
+const builtinRoles = new Map(BUILTIN_ROLES.map(r => [r.id, roleFields(r)]));
+
 export function createRoleLibrary(dataDir) {
   const dir = path.join(dataDir, 'roles');
   const file = (id, suffix) => path.join(dir, resourceId(id) + suffix + '.md');
@@ -109,22 +109,36 @@ export function createRoleLibrary(dataDir) {
   for (const r of BUILTIN_ROLES) for (const lang of ['zh','en']) atomicWrite(file(r.id, '.' + lang), r.instructions[lang]);
   if (!fs.existsSync(indexPath)) save();
   if (!fs.existsSync(teamsPath)) saveTeams();
-  const hasRole = id => builtinRoles.has(id) || Object.hasOwn(index.custom, id);
+  const hasRole = id => typeof id === 'string' && (builtinRoles.has(id) || Object.hasOwn(index.custom, id));
+  const requireRole = id => { if (!hasRole(id)) fail(); };
+  for (const [id, r] of Object.entries(index.custom)) {
+    if (resourceId(id) !== id) fail();
+    Object.assign(r, roleFields(r));
+  }
+  for (const [id, override] of Object.entries(index.overrides)) {
+    if (!hasRole(id)) continue;
+    const fields = roleFields({ ...builtinRoles.get(id), ...index.custom[id], ...override });
+    for (const key of Object.keys(fields)) if (Object.hasOwn(override, key)) override[key] = fields[key];
+  }
+  const builtinTeams = new Map(BUILTIN_TEAMS.map(t => [t.id, teamFields(t)]));
   const hasTeam = id => builtinTeams.has(id) || Object.hasOwn(teams.custom, id);
-  const requireRole = id => { if (resourceId(id) !== id || !hasRole(id)) fail(); };
+  for (const [id, team] of Object.entries(teams.custom)) teams.custom[id] = teamFields(team);
+  for (const [id, team] of Object.entries(teams.overrides)) if (hasTeam(id)) teams.overrides[id] = teamFields(team);
   const roleMeta = id => ({ ...(builtinRoles.get(id) || index.custom[id]), ...index.overrides[id] });
-  function getRoleInstructions(id, lang = getLanguage()) {
-    if (!hasRole(id)) return null;
-    const r = roleMeta(id);
+  function instructionsFor(id, r, lang) {
     const suffix = r.hasCustomInstructions ? '.custom' : builtinRoles.has(id) || r.bilingual ? (lang === 'zh' ? '.zh' : '.en') : '';
     return fs.readFileSync(file(id, suffix), 'utf8');
+  }
+  function getRoleInstructions(id, lang = getLanguage()) {
+    return hasRole(id) ? instructionsFor(id, roleMeta(id), lang) : null;
   }
   function getRole(id, lang = getLanguage()) {
     if (!hasRole(id)) return null;
     const r = roleMeta(id);
-    return { ...roleFields(r), id, name: loc(r.name, lang), summary: loc(r.summary, lang),
+    return { id, name: loc(r.name, lang), summary: loc(r.summary, lang), suggestedEngine: r.suggestedEngine,
+      recommendedSkills: r.recommendedSkills.map(ref => ({ ...ref })), recommendedMcp: r.recommendedMcp.map(ref => ({ ...ref })),
       builtin: builtinRoles.has(id), customized: !!index.overrides[id], myDefault: index.defaults[id] || null,
-      instructions: getRoleInstructions(id, lang) };
+      instructions: instructionsFor(id, r, lang) };
   }
   function writeInstructions(id, v, builtin) {
     if (builtin || typeof v === 'string') {
@@ -189,8 +203,7 @@ export function createRoleLibrary(dataDir) {
     save(); return getRole(id);
   }
   function resolveRoleToMember(id, engines, { lang, existingNames = [], installedSkillIds = null, installedMcpIds = null } = {}) {
-    requireRole(id);
-    const r = getRole(id, lang), pref = r.myDefault;
+    const r = getRole(id, lang) || fail(), pref = r.myDefault;
     const ready = e => (e.status || e).ready ?? (e.status || e).available;
     const chosen = engines.find(e => e.id === pref?.engine);
     const suggested = engines.find(e => e.id === r.suggestedEngine && (ready(e) || (e.status || e).available));
@@ -222,14 +235,16 @@ export function createRoleLibrary(dataDir) {
   }
   function getTeam(id, lang = getLanguage()) {
     if (!hasTeam(id)) return null;
-    const team = teamFields(teams.overrides[id] || builtinTeams.get(id) || teams.custom[id]);
+    const team = teams.overrides[id] || builtinTeams.get(id) || teams.custom[id];
     const members = team.members.map(m => {
-      if (m.engine) return { ...m, name: loc(m.name, lang), ...m.roleId && !m.roleCustomized && { persona: getRoleInstructions(m.roleId, lang) } };
-      const r = getRole(m.roleId, lang);
-      return { ...m, reference: true, name: r.name, persona: r.instructions, engine: r.suggestedEngine,
+      if (m.engine) return { ...m, name: loc(m.name, lang), skills: [...m.skills], mcp: [...m.mcp],
+        ...m.roleId && !m.roleCustomized && { persona: getRoleInstructions(m.roleId, lang) } };
+      const r = roleMeta(m.roleId);
+      return { ...m, reference: true, name: loc(r.name, lang), persona: instructionsFor(m.roleId, r, lang), engine: r.suggestedEngine,
         skills: r.recommendedSkills.map(x => x.id), mcp: r.recommendedMcp.map(x => x.id) };
     });
-    return { ...team, id, name: loc(team.name, lang), summary: loc(team.summary, lang), builtin: builtinTeams.has(id), customized: !!teams.overrides[id], members };
+    return { ...team, id, name: loc(team.name, lang), summary: loc(team.summary, lang), roleIds: [...team.roleIds],
+      builtin: builtinTeams.has(id), customized: !!teams.overrides[id], members };
   }
   function listTeams(lang) { return [...builtinTeams.keys(), ...Object.keys(teams.custom)].map(id => getTeam(id, lang)); }
   function createTeam(v) {
@@ -309,6 +324,6 @@ export function createRoleLibrary(dataDir) {
     ...Object.fromEntries(Object.entries(mutations).map(([name,fn]) => [name,transaction(fn)])),
     listRoles: lang => [...builtinRoles.keys(), ...Object.keys(index.custom)].map(id => getRole(id, lang)),
     getRole, getRoleInstructions, resolveRoleToMember, listTeams, getTeam, exportTeamMarkdown, previewImportMarkdown,
-    exportRoleMarkdown(id, lang) { requireRole(id); return roleMarkdown(getRole(id, lang)); },
+    exportRoleMarkdown(id, lang) { return roleMarkdown(getRole(id, lang) || fail()); },
   };
 }

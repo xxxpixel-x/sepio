@@ -7,10 +7,10 @@ import { contextWindowFor } from './context.mjs';
 export const validHandoffPct = (n) => Number.isInteger(n) && (n === 0 || (n >= 10 && n <= 95));
 
 /** 成员实际用的比例；0 表示不自动交接。 */
-export const effectiveHandoffPct = (member, globalPct) => (validHandoffPct(member?.handoffPct) ? member.handoffPct : globalPct || 0);
+export const effectiveHandoffPct = (member, globalPct) => (validHandoffPct(member.handoffPct) ? member.handoffPct : globalPct);
 
 /** { used, window, pct, estimated }；还没有用量时返回 null。 */
-export function sessionFill(member, { usage, estimate, options } = {}) {
+export function sessionFill(member, { usage, estimate, options }) {
   const reported = usage?.contextUsed > 0;
   const used = reported ? usage.contextUsed : estimate > 0 ? estimate : 0;
   if (!used) return null;

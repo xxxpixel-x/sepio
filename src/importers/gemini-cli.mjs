@@ -6,7 +6,7 @@
 import { t as tr } from '../i18n.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EntryBuilder, readJsonl, relTo, brief, toTs, homeDir } from './common.mjs';
+import { EntryBuilder, readDir, readJsonl, relTo, brief, toTs, homeDir } from './common.mjs';
 
 // 对应的成员是 Gemini CLI；没装（Sepio 里没有这个类型）时只导入文字
 export const meta = { id: 'gemini-cli', label: 'Gemini CLI', engine: 'gemini-cli' };
@@ -16,12 +16,10 @@ const FILE_RE = /^session-.+\.jsonl?$/;
 
 function files() {
   const out = [];
-  let dirs = [];
-  try { dirs = fs.readdirSync(ROOT(), { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return out; }
+  const dirs = readDir(ROOT(), { withFileTypes: true }).filter((d) => d.isDirectory());
   for (const d of dirs) {
     const dir = path.join(ROOT(), d.name, 'chats');
-    let names = [];
-    try { names = fs.readdirSync(dir); } catch { continue; }
+    const names = readDir(dir);
     for (const n of names) if (FILE_RE.test(n)) out.push(path.join(dir, n));
   }
   return out;

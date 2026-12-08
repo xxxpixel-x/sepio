@@ -134,7 +134,7 @@ export class Workspace extends WorkspaceHistory {
    */
   refresh({ verifyContent = false, paths = [] } = {}) {
     const now = this.scan(), changes = [];
-    const verified = new Set(Array.from(paths ?? [], pathKey));
+    const verified = new Set(Array.from(paths, pathKey));
     const verifyAll = verifyContent && [...now.values()].reduce((n, st) => n + st.size, 0) <= VERIFY_BYTES;
     const previousScan = this.lastScan;
     this.lastScan = Date.now();

@@ -3,7 +3,7 @@
 // input 是没命中缓存的输入，提示总量 = input + cacheRead + cacheWrite；resetsAt 是毫秒时间戳。
 // 拿不到的字段不写；一样都拿不到时返回 undefined。
 
-const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+const num = (v) => (Number.isFinite(v) ? v : undefined);
 
 export function usageOf({ input, output, cacheRead, cacheWrite, contextUsed, contextWindow, quota } = {}) {
   const u = {};

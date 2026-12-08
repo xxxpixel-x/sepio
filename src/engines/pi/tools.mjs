@@ -15,7 +15,7 @@ export function canRunUnconfined(access, { onApproval } = {}) {
 
 export function toolsFor(access, shell = 'bash', policy = {}) {
   if (canRunUnconfined(access, policy)) return [...fileTools, shell.tool || shell];
-  return [...(['edit', 'run', 'full'].includes(access) ? fileTools : readTools)];
+  return [...(['edit', 'run'].includes(access) ? fileTools : readTools)];
 }
 
 let cachedShell;

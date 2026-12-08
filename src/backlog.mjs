@@ -71,12 +71,11 @@ export function createBacklog(host) {
       const included = new Set(host.proposals().flatMap(p => p.decision.ideaIds || []));
       return list().filter(i => i.status === 'next' && !included.has(i.id));
     };
-    if (!pending().length) return;
+    const first = pending();
+    if (!first.length) return;
     const roundId = host.roundId;
     proposing = host.track((async () => {
-      while (host.idle && host.roundId === roundId) {
-        const queued = pending();
-        if (!queued.length) break;
+      for (let queued = first; queued.length && host.idle && host.roundId === roundId; queued = pending()) {
         // 各聊天空间单独出卡，确认时能确定总结应发回哪里。
         const sourceId = chatOrigin(queued[0]);
         const items = queued.filter(i => chatOrigin(i) === sourceId);

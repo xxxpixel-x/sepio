@@ -205,7 +205,7 @@ export function readJsonLines(file, validate, report, project) {
   const backup = !primary.rows.length && fs.existsSync(file + '.bak') ? read(file + '.bak') : null;
   if (!primary.reason && !backup?.rows.length) return primary.rows;
   if (primary.missing && !backup) return [];
-  if (primary.missing && backup?.reason && !backup.rows.length) throw new Error(backup.reason);
+  if (primary.missing && backup.reason && !backup.rows.length) throw new Error(backup.reason);
   const restored = !!backup?.rows.length;
   const rows = restored ? backup.rows : primary.rows;
   const copy = primary.missing ? null : quarantine(file);

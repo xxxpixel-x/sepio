@@ -5,6 +5,9 @@ import { t as tr } from './i18n.mjs';
 const groups = ['skills','mcp','roles','teams'];
 const maxSkillBytes = 5_000_000;
 const tooLarge = () => Object.assign(new Error(tr('资源太大')), { code: 'ERR_RESOURCE_TOO_LARGE' });
+const invalidPath = () => Object.assign(new Error(tr('无效的 GitHub 路径')), { code: 'ERR_INVALID_GITHUB_PATH' });
+export const isSkillValidationError = e => e?.code === 'ERR_RESOURCE_TOO_LARGE' || e?.code === 'ERR_INVALID_GITHUB_PATH';
+
 export async function request(fetchFn, url, timeout = 8000) {
   const r = await fetchFn(url, { signal: AbortSignal.timeout(timeout) });
   if (!r || r.ok === false) throw new Error(tr('下载失败'));
@@ -50,7 +53,7 @@ export function marketplace(fetchFn, installed) {
     }
     const ids = installed();
     const view = { version: '1', catalogUrl: offline.catalogUrl, source: catalog === offline ? 'offline' : 'remote', offlineFallback };
-    for (const k of groups) view[k] = catalog[k].map(x => ({ ...x, installed: ids[k]?.has(x.id) || false }));
+    for (const k of groups) view[k] = catalog[k].map(x => ({ ...x, installed: ids[k].has(x.id) }));
     return view;
   }
 
@@ -86,7 +89,7 @@ export function githubLocation(repo, subdir) {
   const parts = String(repo).replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '').split('/');
   const [owner, name, ...rest] = parts;
   const dirs = [...rest, ...(subdir ? String(subdir).split('/') : [])];
-  if (![owner,name,...dirs].every(s => typeof s === 'string' && /^[\w.-]+$/.test(s) && !s.includes('..') && s !== '.')) throw new Error(tr('无效的 GitHub 路径'));
+  if (![owner,name,...dirs].every(s => typeof s === 'string' && /^[\w.-]+$/.test(s) && !s.includes('..') && s !== '.')) throw invalidPath();
   return { repo: owner + '/' + name, dir: dirs.join('/'), id: safeId(dirs.at(-1) || name) };
 }
 
@@ -100,8 +103,8 @@ export async function githubFiles(fetchFn, location) {
     const data = await r.json();
     if (Array.isArray(data)) {
       for (const entry of data) {
-        if (!['file','dir'].includes(entry.type)) continue;
-        if (!/^[a-z0-9._ -]+$/i.test(entry.name) || entry.name.includes('..') || entry.name === '.') throw new Error(tr('无效的 GitHub 路径'));
+        if (!['file','dir'].includes(entry?.type)) continue;
+        if (typeof entry.name !== 'string' || !/^[a-z0-9._ -]+$/i.test(entry.name) || entry.name.includes('..') || entry.name === '.') throw invalidPath();
         await visit((relative ? relative + '/' : '') + entry.name);
       }
     } else {
@@ -113,7 +116,7 @@ export async function githubFiles(fetchFn, location) {
   }
   try { await visit(''); }
   catch (e) {
-    if (e.code === 'ERR_RESOURCE_TOO_LARGE') throw e;
+    if (isSkillValidationError(e)) throw e;
     const url = 'https://raw.githubusercontent.com/' + location.repo + '/HEAD/' + (location.dir ? location.dir + '/' : '') + 'SKILL.md';
     const response = await request(fetchFn, url);
     if (Number(response.headers?.get('content-length')) > maxSkillBytes) {

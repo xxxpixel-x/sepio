@@ -73,6 +73,25 @@ test('a stalled SSE connection is closed after partial data', { timeout: 10_000 
   assert.equal(listeners(caller.signal), 0);
 });
 
+test('SSE skips malformed JSON and propagates a data callback failure', async () => {
+  const error = new Error('consumer failed');
+  const state = transport('data: {\ndata: {"part":1}\n');
+  const res = await request('test:');
+  await assert.rejects(readSse(res, obj => {
+    assert.deepEqual(obj, { part: 1 });
+    throw error;
+  }), err => err === error);
+  assert.equal(state.cancelled, 1);
+});
+
+test('Gemini skips malformed SSE payloads and reads the next text part', async () => {
+  const chunks = [null, { candidates: [{ content: { parts: {} }, groundingMetadata: { webSearchQueries: 1 } }] },
+    { candidates: [{ content: { parts: [null, { text: 'reply' }] } }] }];
+  setFetch(() => new Response(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n').join('')));
+  const result = await gemini.runTurn({ conn: { apiKey: 'fixture' }, model: 'fixture', system: '', prompt: '' });
+  assert.equal(result.text, 'reply');
+});
+
 test('SSE comments reset the inherited deadline, even without a data callback', async (t) => {
   clock(t);
   const state = transport();

@@ -5,7 +5,7 @@ import { t as tr } from '../i18n.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { EntryBuilder, readJsonl, readEdges, relTo, brief, toTs } from './common.mjs';
+import { EntryBuilder, readDir, readJsonl, readEdges, relTo, brief, toTs } from './common.mjs';
 
 export const meta = { id: 'claude-code', label: 'Claude Code', engine: 'claude-code' };
 
@@ -15,12 +15,10 @@ const CONTINUED = 'This session is being continued from a previous conversation'
 
 function files() {
   const out = [];
-  let dirs = [];
-  try { dirs = fs.readdirSync(ROOT(), { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return out; }
+  const dirs = readDir(ROOT(), { withFileTypes: true }).filter((d) => d.isDirectory());
   for (const d of dirs) {
     const dir = path.join(ROOT(), d.name);
-    let names = [];
-    try { names = fs.readdirSync(dir); } catch { continue; }
+    const names = readDir(dir);
     for (const n of names) {
       if (n.endsWith('.jsonl') && ID_RE.test(n.slice(0, -6))) out.push(path.join(dir, n));
     }
@@ -78,8 +76,7 @@ function mainLine(lines) {
   for (let o = leaf; o && !seen.has(o.uuid);) {
     seen.add(o.uuid);
     chain.push(o);
-    const next = o.parentUuid || o.logicalParentUuid;
-    o = next ? byId.get(next) : null;
+    o = byId.get(o.parentUuid || o.logicalParentUuid);
   }
   return chain.reverse();
 }
@@ -99,7 +96,7 @@ export function list() {
       const first = readJsonl(head);
       const last = readJsonl(tail);
       const cwd = first.find((o) => o.cwd)?.cwd || '';
-      const firstUser = first.map(userText).find(Boolean) || '';
+      const firstUser = first.map(userText).find(Boolean);
       if (!firstUser && !titleOf(last)) continue; // 没有对话内容（例如只登录失败的一次调用）
       out.push({
         id: path.basename(file, '.jsonl'),
@@ -121,8 +118,7 @@ export function read(id) {
   for (const o of mainLine(lines)) {
     const ts = toTs(o.timestamp);
     if (o.type === 'user') {
-      const t = userText(o);
-      if (t) b.user(o.uuid, t, ts);
+      b.user(o.uuid, userText(o), ts);
     } else if (o.type === 'assistant' && Array.isArray(o.message?.content)) {
       for (const c of o.message.content) {
         if (c.type === 'text') b.aiText(o.uuid, c.text, ts);

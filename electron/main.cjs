@@ -35,7 +35,7 @@ const titlebarOverlay = () => ({
 const syncWindowChrome = () => {
   if (!win || win.isDestroyed()) return;
   win.setBackgroundColor(windowBg());
-  if (process.platform !== 'darwin') win.setTitleBarOverlay?.(titlebarOverlay());
+  if (process.platform !== 'darwin') win.setTitleBarOverlay(titlebarOverlay());
 };
 
 // 窗口其实由 electron.exe 打开。给它自己的应用身份和图标，任务栏才显示 Sepio，固定到任务栏后也从 Sepio.exe 重新打开
@@ -52,7 +52,10 @@ let win = null;
 let srv = null;
 let i18n;
 let currentLanguage;
-const locales = () => app.getPreferredSystemLanguages?.()?.length ? app.getPreferredSystemLanguages() : [app.getLocale()];
+const locales = () => {
+  const languages = app.getPreferredSystemLanguages();
+  return languages.length ? languages : [app.getLocale()];
+};
 const tr = (key, vars) => i18n ? i18n.t(key, vars, currentLanguage?.() || i18n.resolveLanguage('system', locales())) : 'Sepio failed to start';
 
 async function createWindow(url) {
@@ -123,7 +126,7 @@ async function createWindow(url) {
         if (items.length) items.push({ type: 'separator' });
         items.push({ label: tr('全选'), role: 'selectAll' });
       }
-    } else if (params.selectionText?.trim()) {
+    } else if (params.selectionText.trim()) {
       items.push({ label: tr('复制'), role: 'copy' });
     }
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
@@ -164,7 +167,7 @@ function confirmSaved() {
   return true;
 }
 function trayMenu() {
-  tray?.setContextMenu(Menu.buildFromTemplate([
+  tray.setContextMenu(Menu.buildFromTemplate([
     { label: tr('打开 Sepio'), click: showWindow },
     { label: tr('退出'), click: () => app.quit() },
   ]));
@@ -262,7 +265,7 @@ app.whenReady().then(async () => {
     syncWindowChrome();
     try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(UI_FILE, JSON.stringify({ ...readUi(), theme: t })); } catch { /* 记不住也不影响使用 */ }
   });
-  nativeTheme.on?.('updated', syncWindowChrome);
+  nativeTheme.on('updated', syncWindowChrome);
 
   console.log(tr('Sepio 桌面版已启动：{0}', [srv.url]));
   await createWindow(srv.url);

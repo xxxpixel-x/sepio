@@ -55,7 +55,7 @@ export async function runTurn({
   agentDir = path.resolve(agentDir);
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const shell = noTools ? null : findShell();
-  const policy = { readOnlyDirs: noTools ? [] : readOnlyDirs, onApproval: noTools ? undefined : onApproval };
+  const policy = { onApproval };
   const tools = noTools ? [] : toolsFor(access, shell, policy);
   if (noTools) { skills = []; mcp = {}; readOnlyDirs = []; }
   else if (!canRunUnconfined(access, policy)) mcp = readonlyServers(mcp, readonlyMcp);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { testInChinese as test, tempDir } from './helpers.mjs';
+import { createSettings } from '../src/settings.mjs';
 import { createRegistry } from '../src/engines/index.mjs';
 import { withLanguage } from '../src/i18n.mjs';
 import { openMemory } from '../src/memory/store.mjs';
@@ -16,13 +17,13 @@ const approved = () => ({ id: 'T1', title: '登录页', status: 'approved', appr
 
 function setup(t, reply) {
   const root = tempDir(t), messages = [], tasks = [], calls = [];
-  const registry = createRegistry({ get: () => ({}) }, { mock: true });
+  const registry = createRegistry(createSettings(path.join(root, 'settings.json')), { mock: true });
   const mockTurn = registry.runTurn;
   registry.runTurn = (engine, opts) => {
     calls.push(opts);
     return reply ? reply(opts, calls.length) : mockTurn(engine, opts);
   };
-  const host = { registry, workspacePath: root, members: [writer], kind: 'chat',
+  const host = { registry, workspacePath: root, members: [writer], kind: 'chat', contextOptions: () => ({}),
     messages: (seq) => messages.filter((m) => m.seq > seq && !m.streaming), tasks: () => tasks };
   const memory = openMemory(path.join(root, 'memory'));
   return { memory, messages, tasks, calls, host, run: (opts) => organize(host, memory, { writer, ...opts }) };

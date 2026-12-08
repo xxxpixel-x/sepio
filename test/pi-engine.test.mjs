@@ -74,6 +74,15 @@ test('工具表、Windows shell 探测、接口检测和配置错误', async (t)
   await assert.rejects(runTurn({ cwd, agentDir, conn: { baseUrl: 'https://example.invalid' } }), /指定模型/);
 });
 
+test('Pi 无工具模式可在没有 shell 配置时完成一轮', async t => {
+  const { turn } = setup(t);
+  const result = await turn([ctx => {
+    assert.deepEqual(ctx.messages.flatMap(m => m.toolsAdded || []), []);
+    return reply('ok');
+  }], { noTools: true, access: 'full' });
+  assert.equal(result.text, 'ok');
+});
+
 test('按成员或接口选择模型，运行时密钥保留字面值', async (t) => {
   const { cwd, agentDir, faux } = setup(t);
   const { AgentSession, ModelRuntime } = await import('@earendil-works/pi-coding-agent');
@@ -176,12 +185,14 @@ test('命令审批的决定、附言、活动、逐条事件和流式分段', as
 test('空间把 pi 的文件改动记在发言成员名下', async (t) => {
   const { root, faux, agentDir } = setup(t);
   const dataDir = path.join(root, 'data');
-  const registry = {
-    list: () => [{ ...meta, sourceChoices: [{ id: 'mock', name: '本地模拟' }] }], detect,
-    isApi: () => false, supportsImages: () => true, supportsResume: () => true,
-    supportsApproval: () => true, continuesImports: () => false,
-    runTurn: (id, opts) => { if (isMemoryCall(opts)) return MEMORY_IDLE; assert.equal(id, 'pi'); return runTurn({ ...opts, provider: faux.provider, agentDir }); },
-  };
+  const settings = createSettings(path.join(dataDir, 'settings.json'));
+  settings.update({ providers: [{ name: '本地模拟', baseUrl: 'http://localhost', model: 'm1' }] });
+  const registry = createRegistry(settings);
+  t.mock.method(registry, 'runTurn', (id, opts) => {
+    if (isMemoryCall(opts)) return MEMORY_IDLE;
+    assert.equal(id, 'pi');
+    return runTurn({ ...opts, provider: faux.provider, agentDir });
+  });
   const space = Space.create({ title: '测试', members: [{ id: 'member-a', engine: 'pi', name: '小林' }], access: 'edit', maxTurns: 1 },
     { registry, dataDir, store: new Store(path.join(dataDir, 'spaces')) });
   t.after(() => settleSpace(space));

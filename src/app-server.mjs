@@ -54,8 +54,8 @@ function matchesSecret(value, expected) {
  * @param opts.clock     { now, setTimer, clearTimer }：测试用假时钟换掉定时任务的时钟
  */
 export async function startServer({ port = 3210, dataDir, mock = false, auth = {}, hooks = {}, clock = {}, libraryOpts = {} } = {}) {
-  const apiToken = auth?.token || randomBytes(32).toString('hex');
-  const cookieToken = auth?.cookieToken || randomBytes(32).toString('hex');
+  const apiToken = auth.token || randomBytes(32).toString('hex');
+  const cookieToken = auth.cookieToken || randomBytes(32).toString('hex');
   fs.mkdirSync(path.join(dataDir, 'spaces'), { recursive: true });
   const settings = createSettings(path.join(dataDir, 'settings.json'), { pathKeys: CLI_ENGINE_IDS, protect: hooks.protect, unprotect: hooks.unprotect });
   let browserLocales = [];
@@ -229,7 +229,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       return out;
     }
     for (const s of r.stops) out.set([r.id, s.type, s.memberId, s.taskId, s.at, s.detail].join(':'), stopText(s));
-    if (r.pendingChecks?.length) out.set(r.id + ':checks:' + JSON.stringify(r.pendingChecks), tr('有新检查命令等你确认'));
+    if (r.pendingChecks.length) out.set(r.id + ':checks:' + JSON.stringify(r.pendingChecks), tr('有新检查命令等你确认'));
     if (r.status === 'dispute') out.set(r.id + ':dispute', tr('互审仍有分歧，等你裁决'));
     if (r.status === 'clarifying') {
       const author = r.planning.messages.find(m => m.phase === 'clarify');
@@ -244,7 +244,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     if (r.status === 'failed') out.set('failed', tr('任务出错停下了'));
     for (const t of r.tasks.filter(t => !t.removed)) {
       const key = [r.id, t.id, t.status, t.attempts.length].join(':');
-      const unsure = t.verify?.at(-1)?.verdicts.filter(v => v.result === 'unsure') || [];
+      const unsure = t.verify.at(-1)?.verdicts.filter(v => v.result === 'unsure') || [];
       if (t.status === 'review' && unsure.length) out.set(key, tr('子任务「{0}」有验收条目没法判断：{1}', [t.title, unsure.map(v => v.item).join(tr('、'))]));
       else if (t.status === 'review' && (r.autonomy === 'step' || t.manualReview)) out.set(key, tr('子任务「{0}」等你验收', [t.title]));
       else if (t.status === 'failed') out.set(key, tr('子任务「{0}」出错了', [t.title]));
@@ -252,11 +252,10 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     }
     return out;
   };
-  const seenAlerts = new Map(); // spaceId -> 上次的提醒状态
   const addSpace = (space) => {
     if (!containsPath(dataRoot, physicalPath(space.workspacePath))) allowFolder(space.workspacePath);
     spaces.set(space.id, space);
-    if (space.isTask) seenAlerts.set(space.id, new Set(taskAlerts(space).keys()));
+    let seenAlerts = new Set(taskAlerts(space).keys());
     space.on('event', (ev) => {
       if (ev.type === 'approval' && ev.approval.status === 'pending') {
         hooks.attention?.();
@@ -270,8 +269,8 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       }
       if (space.isTask && ['run', 'snapshot'].includes(ev.type)) {
         const now = taskAlerts(space);
-        const seen = seenAlerts.get(space.id) || new Set();
-        seenAlerts.set(space.id, new Set(now.keys()));
+        const seen = seenAlerts;
+        seenAlerts = new Set(now.keys());
         for (const [key, message] of now) if (!seen.has(key)) notify(space, message);
       }
       if (space.isTask && (ev.type === 'run' || ev.type === 'snapshot')) refreshLocks();
@@ -328,7 +327,6 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     try { await space.startTask(); } catch (e) {
       await space.remove().catch(() => {});
       spaces.delete(space.id);
-      seenAlerts.delete(space.id);
       throw e;
     }
     return space;
@@ -369,13 +367,11 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     },
   };
   let scheduleOn = null;
-  let scheduler = null;
-  scheduler = createScheduler({
+  const scheduler = createScheduler({
     file: path.join(dataDir, 'schedules.json'),
     ...clock,
     actions: scheduleActions,
     onChange() {
-      if (!scheduler) return;
       const on = scheduler.hasActive();
       if (on !== scheduleOn) { scheduleOn = on; hooks.scheduleActive?.(on); }
       refreshAwake();
@@ -390,8 +386,8 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     }
   };
   for (const s of scheduler.list()) {
-    const workspace = s.action?.template?.workspace;
-    if (s.action?.type === 'task' && workspace?.type === 'folder') {
+    if (s.action.type === 'task' && s.action.template.workspace?.type === 'folder') {
+      const { workspace } = s.action.template;
       try { allowFolder(workspace.path); } catch { /* 已移除或不安全的旧目录不进入白名单 */ }
     }
     disableOrphan(s);
@@ -527,7 +523,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (!(req.headers['content-type'] || '').includes('application/json')) return sendJson(res, 415, { error: tr('需要 application/json') });
     }
 
-    if (p.startsWith('/api/library/') && await handleLibraryRoute({ req, res, url, p, method, readJson, sendJson, roleLibrary, extensions, registry, language })) return;
+    if (p.startsWith('/api/library/')) return handleLibraryRoute({ req, res, url, p, method, readJson, sendJson, roleLibrary, extensions, registry, language });
     if (p === '/api/app' && method === 'GET') {
       browserLocales = String(req.headers['x-sepio-languages'] || req.headers['accept-language'] || '')
         .split(',').map((s) => s.split(';')[0].trim()).filter(Boolean);
@@ -648,11 +644,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
     if (memAction && method === 'POST') {
       const space = getSpace(memAction[1]);
       if (space.deleting) return sendJson(res, 409, { error: tr('这个空间正在删除，请稍等') });
-      try {
-        return sendJson(res, 200, space.applyMemoryAction(Number(memAction[2]), await readJson(req)));
-      } catch (e) {
-        return sendJson(res, e.status || 400, { error: e.message });
-      }
+      return sendJson(res, 200, space.applyMemoryAction(Number(memAction[2]), await readJson(req)));
     }
 
     const m = p.match(/^\/api\/spaces\/([a-f0-9-]{36})(\/[a-z]+)?(?:\/([a-z0-9_-]+))?(\/[a-z]+)?$/i);
@@ -686,7 +678,6 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
       if (sub === '' && method === 'DELETE') {
         await space.remove();
         spaces.delete(space.id);
-        seenAlerts.delete(space.id);
         for (const s of scheduler.list()) if (s.spaceId === space.id) disableOrphan(s);
         refreshAwake();
         return sendJson(res, 200, { ok: true });
@@ -716,16 +707,12 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
         return sendJson(res, 200, hasBg ? { members, background: bg } : { members });
       }
       if (sub === '/context' && method === 'GET' && !arg) return sendJson(res, 200, space.contextView());
-      try {
-        if (sub === '/recap' && method === 'PUT' && !arg) {
-          const { text, version } = await readJson(req);
-          return sendJson(res, 200, { recap: space.updateRecap(text, version) });
-        }
-        if (sub === '/members' && method === 'POST' && tail === '/handoff') {
-          return sendJson(res, 200, { ok: true, handoff: await space.handoffMember(arg) });
-        }
-      } catch (e) {
-        return sendJson(res, e.status || 400, { error: e.message, ...(e.recap ? { recap: e.recap } : {}) });
+      if (sub === '/recap' && method === 'PUT' && !arg) {
+        const { text, version } = await readJson(req);
+        return sendJson(res, 200, { recap: space.updateRecap(text, version) });
+      }
+      if (sub === '/members' && method === 'POST' && tail === '/handoff') {
+        return sendJson(res, 200, { ok: true, handoff: await space.handoffMember(arg) });
       }
       if (sub === '/memory' && method === 'GET' && !arg) return sendJson(res, 200, space.memoryView());
       if (sub === '/memory' && method === 'POST' && arg === 'organize' && !tail) {
@@ -798,7 +785,7 @@ export async function startServer({ port = 3210, dataDir, mock = false, auth = {
 
   const server = http.createServer((req, res) => {
     withLanguage(language, () => handle(req, res).catch((e) => {
-      if (!res.headersSent) sendJson(res, e.status || 400, { error: e.message, conflict: !!e.conflict });
+      if (!res.headersSent) sendJson(res, e.status || 400, { error: e.message, ...(e.conflict && { conflict: true }), ...(e.recap && { recap: e.recap }) });
       else res.end();
     }));
   });

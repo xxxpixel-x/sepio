@@ -43,7 +43,7 @@ export async function excludeFolder(cwd, folder) {
 
 let available = null;
 export async function gitAvailable() {
-  if (available === null) available = (await git(['--version'], { allowFail: true }).catch(() => ({ ok: false }))).ok;
+  if (available === null) available = (await git(['--version'], { allowFail: true })).ok;
   return available;
 }
 

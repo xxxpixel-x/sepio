@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { EntryBuilder, readJsonl, relTo, brief } from './common.mjs';
+import { EntryBuilder, readDir, readJsonl, relTo, brief } from './common.mjs';
 
 export const meta = { id: 'dsh', label: 'DeepSeek Harness', engine: 'dsh' };
 
@@ -14,11 +14,9 @@ const FILE = 'session.v4.jsonl.zstd';
 
 function files() {
   const out = [];
-  let projects = [];
-  try { projects = fs.readdirSync(ROOT(), { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return out; }
+  const projects = readDir(ROOT(), { withFileTypes: true }).filter((d) => d.isDirectory());
   for (const p of projects) {
-    let sessions = [];
-    try { sessions = fs.readdirSync(path.join(ROOT(), p.name)); } catch { continue; }
+    const sessions = readDir(path.join(ROOT(), p.name));
     for (const s of sessions) {
       const f = path.join(ROOT(), p.name, s, FILE);
       if (ID_RE.test(s) && fs.existsSync(f)) out.push(f);
@@ -36,7 +34,6 @@ function load(file) {
   const mtime = fs.statSync(file).mtimeMs;
   const hit = cache.get(file);
   if (hit && hit.mtime === mtime) return hit.lines;
-  if (typeof zlib.zstdDecompressSync !== 'function') throw new Error(tr('当前 Node 版本不能解压 DeepSeek Harness 的记录（需要 Node 22.15 以上）'));
   const lines = readJsonl(zlib.zstdDecompressSync(fs.readFileSync(file)).toString('utf8'));
   cache.set(file, { mtime, lines });
   return lines;
@@ -94,7 +91,7 @@ export function read(id) {
   const cwd = lines.find((o) => o.type === 'session')?.cwd || '';
   const b = new EntryBuilder();
   for (const o of lines) {
-    const ts = o.time || 0;
+    const ts = o.time;
     if (o.type === 'user/message') b.user(o.seq, userText(o), ts);
     else if (o.type === 'assistant/message') {
       for (const c of o.data?.message?.content || []) {

@@ -4,7 +4,7 @@ import { t as tr } from '../i18n.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { editActivity, findOnPath, isFile, capture, runJsonl, brief, relPath, resolveNodeShim, nodeRunner } from './proc.mjs';
+import { editActivity, findOnPath, isFile, capture, runJsonl, brief, relPath, nodeShimCommand } from './proc.mjs';
 import { usageOf, uncached } from './usage-fields.mjs';
 
 export const meta = {
@@ -33,14 +33,6 @@ export function findBin(override) {
   return findOnPath('gemini');
 }
 
-// npm 装的是 gemini.cmd：能解析出 .js 入口就直接用 node 启动，避开 cmd.exe 的转义
-function command(bin, args) {
-  const js = resolveNodeShim(bin);
-  if (!js) return { cmd: bin, args, env: {} };
-  const node = nodeRunner();
-  return { cmd: node.cmd, args: [js, ...args], env: node.env };
-}
-
 const readJson = (file) => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 };
@@ -67,7 +59,7 @@ const loginCmd = (bin) => (/^[A-Za-z]:\\/.test(bin) ? `& "${bin}"` : `"${bin}"`)
 export async function detect({ binOverride } = {}) {
   const bin = findBin(binOverride);
   if (!bin) return { available: false, ready: false, note: tr('没有找到 Gemini CLI。') };
-  const c = command(bin, ['--version']);
+  const c = nodeShimCommand(bin, ['--version']);
   const ver = await capture(c.cmd, c.args, { env: c.env });
   const { loggedIn, method } = loginState();
   return {
@@ -123,7 +115,7 @@ function friendly(text, bin) {
 export async function runTurn({ system, prompt, model, cwd, access = 'edit', signal, onDelta, onActivity, onRaw, binOverride }) {
   const bin = findBin(binOverride);
   if (!bin) throw new Error(tr('没有找到 Gemini CLI'));
-  const c = command(bin, buildArgs({ access, model }));
+  const c = nodeShimCommand(bin, buildArgs({ access, model }));
 
   let text = '';
   let result = null;

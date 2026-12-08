@@ -45,7 +45,7 @@ export const folderKey = (p) => {
 
 /** 任务在等你：确认计划（含改过的计划）、审查、回答问题、处理失败、合并。 */
 export const runNeedsUser = (r, messages = []) => !!r && (r.closed ? messages.some(m => m.roundId === r.id && m.decision?.type === 'propose' && !m.decision.withdrawn) :
-  (r.status === 'clarifying' || r.status === 'dispute' || r.status === 'plan_review' || !!r.paused || !!r.hold || !!r.pendingChecks?.length
+  (r.status === 'clarifying' || r.status === 'dispute' || r.status === 'plan_review' || !!r.paused || !!r.hold || !!r.pendingChecks.length
   || r.tasks.some(t => ['blocked', 'failed'].includes(t.status) || (t.status === 'review' && (t.manualReview || r.autonomy === 'step')))
   || (r.status === 'done' && r.mode === 'git' && !r.merged && (r.autonomy !== 'auto' || !!r.summary?.error) && r.tasks.some(t => t.status === 'approved'))));
 
@@ -93,11 +93,14 @@ export class Space extends EventEmitter {
       for (const a of m.approvals || []) if (a.status === 'pending') a.status = 'cancelled';
     }
     data.runs ||= [];
-    if (this.isTask) data.backlog ??= [];
-    if (this.isTask && data.runs.length) {
-      data.checks ??= data.nextRoundSettings?.checks || data.runs.at(-1).checks || [];
-      for (const msg of data.messages) msg.roundId ??= data.runs[0].id;
-      if (data.closed && data.runs.length === 1) { data.runs[0].closed = true; delete data.closed; }
+    if (this.isTask) {
+      data.backlog ??= [];
+      data.threads ??= [];
+      data.checks ??= data.nextRoundSettings?.checks ?? data.runs.at(-1)?.checks ?? data.pendingTask?.checks ?? [];
+      if (data.runs.length) {
+        for (const msg of data.messages) msg.roundId ??= data.runs[0].id;
+        if (data.closed && data.runs.length === 1) { data.runs[0].closed = true; delete data.closed; }
+      }
     }
     this.saveError = null;
     this.saveGen = 0;
@@ -133,9 +136,9 @@ export class Space extends EventEmitter {
   get readOnly() { return this.isTask ? null : this.hooks.folderLock?.(this) || null; }
 
   contextOptions(member) {
-    const settings = this.registry.settings?.get();
+    const settings = this.registry.settings.get();
     const providerId = member.source || member.engine.replace(/^openai:/, '');
-    return { provider: settings?.providers?.find((p) => p.id === providerId), learnedLimits: settings?.contextLimits };
+    return { provider: settings.providers.find((p) => p.id === providerId), learnedLimits: settings.contextLimits };
   }
 
   contextHost() {
@@ -144,7 +147,7 @@ export class Space extends EventEmitter {
       memory: space.memory,
       memoryDir: space.memoryDir,
       contextOptions: (member) => space.contextOptions(member),
-      rememberContextLimit: (key, n) => space.registry.settings?.rememberContextLimit?.(key, n),
+      rememberContextLimit: (key, n) => space.registry.settings.rememberContextLimit(key, n),
       recordContext: (id, breakdown) => { space.data.memberContext[id] = { lastTurnAt: Date.now(), breakdown }; },
     };
   }
@@ -199,7 +202,7 @@ export class Space extends EventEmitter {
   createBacklogHost() {
     const space = this;
     return {
-      get items() { return space.data.backlog ??= []; },
+      get items() { return space.data.backlog; },
       get roundId() { return space.run?.id; },
       get closed() { return !!space.run?.data.closed; },
       get completed() { return space.run?.data.status === 'done'; },
@@ -287,7 +290,7 @@ export class Space extends EventEmitter {
       get recap() { return space.data.recap; },
       rollover: (seq) => space.rollover(seq),
       handoffPct: (member) => effectiveHandoffPct(member, space.getAutoHandoffPct()),
-      waitHandoff: (id) => space.handoffJobs.get(id)?.catch(() => {}) || (space.data.pendingConfigHandoffs?.[id]
+      waitHandoff: (id) => space.handoffJobs.get(id)?.catch(() => {}) || (space.data.pendingConfigHandoffs[id]
         ? space.handoffMember(id, 'config_changed', space.data.pendingConfigHandoffs[id]) : null),
       get registry() { return space.registry; },
       get ws() { return space.ws; },
@@ -312,7 +315,7 @@ export class Space extends EventEmitter {
   createThreadsHost() {
     const space = this;
     return {
-      get items() { return space.isTask ? (space.data.threads ??= []) : []; },
+      get items() { return space.isTask ? space.data.threads : []; },
       get members() { return space.data.members; },
       get settings() { return space.rounds.settings; },
       get roundId() { return space.run?.id; },
@@ -521,7 +524,7 @@ export class Space extends EventEmitter {
       ...rest,
       saveError: this.saveError,
       ...(this.isTask && { runs: views, archived: this.archived, taskSettings: this.rounds.settings,
-        threads: (this.data.threads || []).map(t => this.threads.view(t)), defaultThreadMemberIds: this.threads.defaults() }),
+        threads: this.data.threads.map(t => this.threads.view(t)), defaultThreadMemberIds: this.threads.defaults() }),
       run: views.at(-1) || null,
       workspacePath: this.workspacePath,
       folderSharedWith: this.data.workspace.type === 'managed' ? this.hooks.folderSharedWith?.(this.workspacePath, this.id) || [] : [],
@@ -928,7 +931,7 @@ export class Space extends EventEmitter {
     return { recap: this.recapView(), members, autoHandoffPct: global };
   }
 
-  getAutoHandoffPct() { return this.registry.settings?.get()?.autoHandoffPct ?? 50; }
+  getAutoHandoffPct() { return this.registry.settings.get().autoHandoffPct; }
 
   /** 这个成员当前长会话占了多少上下文（没有会话时为 null）。 */
   memberFill(member) {
@@ -1090,7 +1093,7 @@ export class Space extends EventEmitter {
       this.pendingRoleSync = null;
       this.syncRoleLanguage(roleLibrary, lang);
     }
-    if (ev.type === 'files_changed' && ev.changes?.length) syncBriefs(this.importHost, ev.changes); // 主题简报被改了
+    if (ev.type === 'files_changed' && ev.changes.length) syncBriefs(this.importHost, ev.changes); // 主题简报被改了
     if (ev.type === 'round_end' && !ev.failed && !ev.stopped) this.autoHandoff();
     this.memoryService.onEvent(ev);
   }
@@ -1228,7 +1231,7 @@ export class Space extends EventEmitter {
     } else {
       for (const m of d.messages) append(m);
     }
-    if (this.isTask && d.threads?.length) {
+    if (this.isTask && d.threads.length) {
       lines.push('## ' + tr('附录 · 讨论串'), '');
       for (const thread of d.threads) {
         lines.push('### ' + thread.title, '');

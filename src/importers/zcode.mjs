@@ -105,48 +105,55 @@ export function list() {
   } catch { return []; } // 被占用、权限不足或格式不支持时，不影响其它来源。
 }
 
-export function read(id) {
-  if (typeof id !== 'string' || !id) throw new Error(tr('ZCode 会话 id 不对'));
+function readRows(id) {
   try {
-    const tasks = desktopTasks();
+    const task = desktopTasks().get(id);
     return withDb(database(), (db) => {
       db.exec('BEGIN'); // 同一次读取使用一致的正文快照，close 时释放。
       const row = db.prepare(`SELECT id, title, directory, time_updated FROM session
         WHERE id = ? AND ${sessionFilter(db)}`).get(id);
-      if (!row || tasks.get(id)?.deleted) throw new Error(tr('找不到这段 ZCode 对话（可能已删除或是子任务）'));
-      const info = summary(row, tasks.get(id));
+      if (!row || task?.deleted) return null;
       const messages = db.prepare(`SELECT id, time_created, data FROM message
         WHERE session_id = ? ORDER BY ${orderBy(db, 'message')}`).all(id);
       const parts = db.prepare(`SELECT id, message_id, data FROM part
         WHERE session_id = ? ORDER BY ${orderBy(db, 'part')}`).all(id);
-      const byMessage = new Map();
-      for (const p of parts) {
-        const group = byMessage.get(p.message_id) || [];
-        group.push({ ...parse(p.data), id: p.id });
-        byMessage.set(p.message_id, group);
-      }
-      const b = new EntryBuilder();
-      for (const m of messages) {
-        const message = parse(m.data);
-        if (!visible(message)) continue;
-        const ts = toTs(message.time?.created || m.time_created);
-        const content = byMessage.get(m.id) || [];
-        if (message.role === 'user') {
-          b.user(m.id, content.map(textOf).filter(Boolean).join('\n'), ts);
-        } else {
-          const blocks = content.filter((p) => ['text', 'reasoning', 'tool'].includes(p.type));
-          if (blocks.length && blocks.every((p) => Number.isInteger(p.blockIndex) && p.blockIndex >= 0)) {
-            blocks.sort((a, b) => a.blockIndex - b.blockIndex);
-          }
-          for (const p of blocks) {
-            if (p.type === 'text') b.aiText(p.id, textOf(p), ts);
-            else if (p.type === 'tool') b.act(p.id, actOf(p, info.cwd), ts);
-          }
-        }
-      }
-      return { id, title: info.title, cwd: info.cwd, entries: b.done() };
+      return { row, task, messages, parts };
     });
   } catch (error) {
     throw new Error(tr('无法读取 ZCode 对话：数据库可能被占用、无读取权限或格式不受支持，请关闭 ZCode 后重试。{0}', [error.message]));
   }
+}
+
+export function read(id) {
+  if (typeof id !== 'string' || !id) throw new Error(tr('ZCode 会话 id 不对'));
+  const rows = readRows(id);
+  if (!rows) throw new Error(tr('找不到这段 ZCode 对话（可能已删除或是子任务）'));
+  const { row, task, messages, parts } = rows;
+  const info = summary(row, task);
+  const byMessage = new Map();
+  for (const p of parts) {
+    const group = byMessage.get(p.message_id) || [];
+    group.push({ ...parse(p.data), id: p.id });
+    byMessage.set(p.message_id, group);
+  }
+  const b = new EntryBuilder();
+  for (const m of messages) {
+    const message = parse(m.data);
+    if (!visible(message)) continue;
+    const ts = toTs(message.time?.created || m.time_created);
+    const content = byMessage.get(m.id) || [];
+    if (message.role === 'user') {
+      b.user(m.id, content.map(textOf).filter(Boolean).join('\n'), ts);
+    } else {
+      const blocks = content.filter((p) => ['text', 'reasoning', 'tool'].includes(p.type));
+      if (blocks.every((p) => Number.isInteger(p.blockIndex) && p.blockIndex >= 0)) {
+        blocks.sort((a, b) => a.blockIndex - b.blockIndex);
+      }
+      for (const p of blocks) {
+        if (p.type === 'text') b.aiText(p.id, textOf(p), ts);
+        else if (p.type === 'tool') b.act(p.id, actOf(p, info.cwd), ts);
+      }
+    }
+  }
+  return { id, title: info.title, cwd: info.cwd, entries: b.done() };
 }

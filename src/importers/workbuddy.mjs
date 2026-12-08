@@ -5,7 +5,7 @@
 import { t as tr } from '../i18n.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EntryBuilder, readJsonl, readEdges, relTo, brief, homeDir } from './common.mjs';
+import { EntryBuilder, readDir, readJsonl, readEdges, relTo, brief, homeDir } from './common.mjs';
 
 export const meta = { id: 'workbuddy', label: 'WorkBuddy', engine: null };
 
@@ -16,11 +16,9 @@ const SKIP = new Set(['session-meta', 'file-history-snapshot']);
 function files() {
   const out = [];
   for (const [label, root] of ROOTS()) {
-    let dirs = [];
-    try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { continue; }
+    const dirs = readDir(root, { withFileTypes: true }).filter((d) => d.isDirectory());
     for (const d of dirs) {
-      let names = [];
-      try { names = fs.readdirSync(path.join(root, d.name)); } catch { continue; }
+      const names = readDir(path.join(root, d.name));
       for (const n of names) if (n.endsWith('.jsonl') && ID_RE.test(n.slice(0, -6))) out.push({ label, file: path.join(root, d.name, n) });
     }
   }
@@ -70,7 +68,7 @@ function mainLine(lines) {
   }
   const chain = [];
   const seen = new Set();
-  for (let o = leaf; o && !seen.has(o.id); o = o.parentId ? byId.get(o.parentId) : null) {
+  for (let o = leaf; o && !seen.has(o.id); o = byId.get(o.parentId)) {
     seen.add(o.id);
     chain.push(o);
   }
@@ -104,7 +102,7 @@ export function read(id) {
   const cwd = lines.find((o) => o.cwd)?.cwd || '';
   const b = new EntryBuilder();
   for (const o of mainLine(lines)) {
-    const ts = o.timestamp || 0;
+    const ts = o.timestamp;
     if (o.type === 'message' && o.role === 'user') b.user(o.id, userText(o), ts);
     else if (o.type === 'message' && o.role === 'assistant') b.aiText(o.id, textOf(o.content), ts);
     else if (o.type === 'function_call') b.act(o.id, actOf(o, cwd), ts);

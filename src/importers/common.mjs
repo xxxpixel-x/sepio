@@ -30,14 +30,10 @@ export function openSqlite(file) {
   return new DatabaseSync(file, { readOnly: true });
 }
 
-export const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-
 export const brief = (s, max = 80) => {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim();
   return t.length > max ? `${t.slice(0, max)}…` : t;
 };
-
-export const baseName = (p) => (p ? String(p).split(/[\\/]/).filter(Boolean).pop() : '');
 
 /** 文件里的操作路径，尽量显示成相对项目文件夹的形式。 */
 export function relTo(p, cwd) {
@@ -48,6 +44,10 @@ export function relTo(p, cwd) {
     if (r && !r.startsWith('..') && !path.isAbsolute(r)) return r.split(path.sep).join('/');
   }
   return s;
+}
+
+export function readDir(dir, opts) {
+  try { return fs.readdirSync(dir, opts); } catch { return []; }
 }
 
 export function readJsonl(text) {
@@ -105,7 +105,7 @@ export class EntryBuilder {
     if (e.acts.at(-1) !== label) e.acts.push(label);
   }
   done() {
-    return this.entries.filter((e) => e.role === 'user' || e.text || e.acts.length);
+    return this.entries;
   }
 }
 

@@ -5,7 +5,7 @@ import { t as tr, getLanguage } from './i18n.mjs';
 import { ACCESS_RANK } from './access.mjs';
 import { atomicWrite, readJsonFile, safeId, webUrl } from './library-store.mjs';
 import { dirs, hasSkill, parseSkillInfo, pluginDirs, skillInfo, scanLocalMcp } from './extension-scan.mjs';
-import { githubFiles, githubLocation, marketplace } from './extension-market.mjs';
+import { githubFiles, githubLocation, isSkillValidationError, marketplace } from './extension-market.mjs';
 import { expandMcpArg, maskedLaunch, secretMask, sensitiveKey } from '../public/js/library/mcp-launch.js';
 
 const localOnly = () => { throw new Error(tr('本机已有的资源只能停用')); };
@@ -119,10 +119,10 @@ export function createExtensionsManager({
     if (input.content !== undefined) files['SKILL.md'] = input.content;
     if (!files['SKILL.md'] && repo) {
       try { files = { ...await githubFiles(fetchFn, repo), ...files }; }
-      catch (e) { if (!known?.template || e.code === 'ERR_RESOURCE_TOO_LARGE') throw e; }
+      catch (e) { if (!known?.template || isSkillValidationError(e)) throw e; }
     }
     files['SKILL.md'] ||= known?.template;
-    if (!files['SKILL.md'] || !String(files['SKILL.md']).trim()) invalid();
+    if (!String(files['SKILL.md'] ?? '').trim()) invalid();
     const entries = Object.entries(files).map(([name, content]) => {
       if (typeof content !== 'string' && !Buffer.isBuffer(content)) invalid();
       return [fileParts(name), content];
@@ -179,8 +179,10 @@ export function createExtensionsManager({
     return { alreadyInstalled: false, skill: listSkills().find(x => x.id === id) };
   }
   function setSkillEnabled(id, enabled) {
-    if (!listSkills().some(s => s.id === id)) invalid();
-    toggle('disabledSkills', id, enabled); save(); return listSkills().find(s => s.id === id);
+    const skill = listSkills().find(s => s.id === id);
+    if (!skill) invalid();
+    toggle('disabledSkills', id, enabled); save();
+    return { ...skill, enabled };
   }
   function removeSkill(id) {
     id = safeId(id);

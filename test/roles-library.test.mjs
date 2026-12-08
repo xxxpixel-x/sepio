@@ -51,6 +51,29 @@ test('upgrades refresh built-in files and preserve overrides, metadata and indep
   assert.equal(restored.setRoleDefault('frontend',null).myDefault,null);
 });
 
+test('loading legacy role and team shorthand produces independent localized views', t => {
+  const { root, file } = fixture(t);
+  fs.writeFileSync(file('legacy.md'), 'Original instructions');
+  fs.writeFileSync(file('index.json'), JSON.stringify({
+    custom: { legacy: { name: 'Editor', engine: 'codex', skills: ['copy-editing'] } },
+    overrides: { frontend: { summary: 'Local summary' } }, defaults: {},
+  }));
+  fs.writeFileSync(path.join(root, 'teams.json'), JSON.stringify({
+    custom: { legacy: { name: 'Team', roleIds: ['legacy', 'qa'], coordinatorRoleId: 'qa' } }, overrides: {},
+  }));
+  const lib = createRoleLibrary(root);
+  const role = lib.getRole('legacy', 'en'), team = lib.getTeam('legacy', 'en');
+  assert.equal(role.suggestedEngine, 'codex');
+  assert.equal(lib.getRole('frontend', 'en').summary, 'Local summary');
+  assert.equal(team.members[0].persona, 'Original instructions');
+  assert.equal(team.coordinatorIndex, 1);
+  role.recommendedSkills[0].id = 'changed';
+  team.roleIds.pop();
+  team.members[0].skills.pop();
+  assert.deepEqual(lib.getTeam('legacy', 'en').roleIds, ['legacy', 'qa']);
+  assert.deepEqual(lib.getTeam('legacy', 'en').members[0].skills, ['copy-editing']);
+});
+
 test('member drafts select available AI, personal preferences, unique names and installed recommendations', t => {
   const {lib} = fixture(t);
   const options = {lang:'en',existingNames:['FrontendEngineer'],installedSkillIds:[],installedMcpIds:['context7']};

@@ -80,6 +80,7 @@ async function readBody(res, onChunk, { idleMs, name, signal }) {
   } catch (err) {
     if (signal?.aborted || ctx.signal?.aborted) throw new AbortedError();
     if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
+    void reader?.cancel().catch(() => {});
     throw err;
   } finally {
     unlink?.();
@@ -143,7 +144,9 @@ export async function readSse(res, onData, signal, { idleMs, name } = {}) {
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim();
       if (!data || data === '[DONE]') continue;
-      try { onData(JSON.parse(data)); } catch { /* 半行或非 JSON */ }
+      let obj;
+      try { obj = JSON.parse(data); } catch { continue; }
+      onData(obj);
     }
   }, { idleMs, name, signal });
 }

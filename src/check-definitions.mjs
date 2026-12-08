@@ -103,12 +103,12 @@ export function definitionPreview(cwd, file, expected) {
   } catch { return undefined; } // 读取预览时文件可能已被移动。
 }
 
-export function confirmedText(history, file, expected, resolveContent = e => e) {
+export function confirmedText(history, file, expected, resolveContent) {
   if (expected == null) return null;
   for (let i = history.length - 1; i >= 0; i--) {
     const entry = history[i];
     if (entry.path !== file || entry.sensitive) continue;
-    if ('beforeHash' in entry && entry.beforeHash !== expected && entry.afterHash !== expected) continue;
+    if (entry.beforeHash !== expected && entry.afterHash !== expected) continue;
     const { before, after } = resolveContent(entry);
     for (const text of [before, after]) {
       if (typeof text === 'string' && digest(text) === expected) return text;

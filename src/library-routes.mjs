@@ -1,11 +1,10 @@
 import { t as tr } from './i18n.mjs';
 
 export async function handleLibraryRoute({ req, res, url, p, method, readJson, sendJson, roleLibrary: lib, extensions: ext, registry, language }) {
-  if (!p.startsWith('/api/library/')) return false;
   const parts = p.slice('/api/library/'.length).split('/');
   const [group, id, action] = parts;
   const body = () => readJson(req);
-  const send = (value, status = 200) => { sendJson(res, status, value); return true; };
+  const send = (value, status = 200) => sendJson(res, status, value);
   const missing = () => send({ error: tr('未找到') }, 404);
   if (parts.length > 3) return missing();
   if (group === 'roles' || group === 'teams') {
@@ -23,7 +22,7 @@ export async function handleLibraryRoute({ req, res, url, p, method, readJson, s
     if (action === 'export' && method === 'GET') {
       const md = (role ? lib.exportRoleMarkdown : lib.exportTeamMarkdown)(id, lang);
       res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': `attachment; filename="${id}.md"` });
-      res.end(md); return true;
+      return res.end(md);
     }
     return missing();
   }

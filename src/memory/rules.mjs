@@ -321,7 +321,7 @@ export function check(op, entries = [], ctx) {
   if (retracted) {
     const seqAt = number(retracted.retractedSeqAt);
     const hasFreshUser = proof.freshUserSeqs.some((seq) => seq > seqAt);
-    const oldTaskRefs = new Set(retracted.source?.tasks || []);
+    const oldTaskRefs = new Set(retracted.source.tasks || []);
     const hasFreshAttempt = proof.taskAttemptTimes.some(({ ref, time }) => !oldTaskRefs.has(ref) && time > number(retracted.retractedAt));
     if (!hasFreshUser && !hasFreshAttempt) return fail('#{0} 已被你撤回，需要新的明确确认才会重新记录', retracted.id);
   }
@@ -367,7 +367,7 @@ export function manualRecord(action, target, entries, body = {}, now = Date.now(
         fallbackReason = proposed.reason || target.reason;
         const conflicts = (target.conflicts || []).map((cid) => entries.find((e) => e.id === cid)).filter((e) => e?.status === 'active');
         if (conflicts.length) links.supersedes = conflicts.map((e) => e.id);
-        scope = conflicts[0]?.scope ?? target.scope ?? '';
+        scope = conflicts[0]?.scope ?? scope;
         if (!text && !target.text) return manualError(400, '条目内容为空');
       }
       text ||= target.text;

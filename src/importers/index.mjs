@@ -37,7 +37,7 @@ export function listSessions({ exclude = {} } = {}) {
     try { items = s.list(); } catch { /* 这一家读不了不影响其他 */ }
     for (const it of items) {
       if (exclude.ids?.has(it.id)) continue;
-      if (inside(it.cwd, tmp) || (exclude.dir && inside(it.cwd, exclude.dir))) continue;
+      if (inside(it.cwd, tmp) || inside(it.cwd, exclude.dir)) continue;
       out.push({ source: s.meta.id, sourceLabel: s.meta.label, engine: s.meta.engine, ...it });
     }
   }

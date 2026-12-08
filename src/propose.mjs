@@ -8,14 +8,13 @@ import { runAgentTurn } from './turn-runner.mjs';
 export async function findImprovements(host, { member, max, items, objective, signal }) {
   const system = improvementSystem(member);
   const { access } = resolveTurnAccess({ spaceKind: 'task', spaceAccess: host.access, role: 'propose' });
-  const api = host.registry.isApi(member.engine);
-  const files = api ? host.ws.readOnlySnapshot() : undefined;
-  const canReadMemoryDir = host.registry.supportsReadOnlyDirs?.(member.engine);
+  const files = host.registry.isApi(member.engine) ? host.ws.readOnlySnapshot() : undefined;
+  const canReadMemoryDir = host.registry.supportsReadOnlyDirs(member.engine);
   const instruction = tr('请提出最多 {0} 条建议。', [max]);
   const lines = items.map(i => ({ text: escapeTags(i.text) }));
   const build = tokenBudget => assembleContext({ system, tokenBudget, files, lines,
     memory: limits => memoryForTurn({ memory: host.memory, memoryDir: host.memoryDir, canReadMemoryDir,
-      task: { coordinator: true }, query: objective, api }, limits),
+      task: { coordinator: true }, query: objective }, limits),
     compose: s => [tr('# 总目标\n{0}', [escapeTags(objective)]), s.memory.prefix, s.memory.extras, s.files,
       s.recent && tr('待议清单已有事项\n{0}', [s.recent]), instruction].filter(Boolean).join('\n\n'),
   });

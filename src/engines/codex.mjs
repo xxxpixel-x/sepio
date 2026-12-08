@@ -7,7 +7,7 @@ import path from 'node:path';
 import { dirs, hasSkill, parseCodexServers } from '../extension-scan.mjs';
 import { mountedSkills, skillPrompt } from './mounted-skills.mjs';
 import { approvalNote, mcpApproval, readonlyServers, refusal } from './tool-approval.mjs';
-import { AbortedError, editActivity, findOnPath, isFile, isWin, capture, runJsonl, resolveNodeShim, nodeRunner, brief } from './proc.mjs';
+import { AbortedError, editActivity, findOnPath, isFile, isWin, capture, runJsonl, nodeShimCommand, brief } from './proc.mjs';
 import { usageOf, quotaOf, uncached } from './usage-fields.mjs';
 
 export const meta = {
@@ -161,12 +161,6 @@ function mountedServerArgs(mcp, disabled = []) {
   return Object.keys(servers).length ? ['-c', 'mcp_servers=' + tomlValue(servers)] : [];
 }
 export { skillPrompt };
-// Preserve literal TOML values (including quotes and environment variables) through npm's Windows shim.
-function runCodex(opts) {
-  const entry = resolveNodeShim(opts.cmd);
-  return runJsonl(entry ? { ...opts, ...nodeRunner(), args: [entry, ...opts.args] } : opts);
-}
-
 // 受信任项目自己的 .codex/config.toml 也可能挂载服务。按 CLI 在本轮 cwd 看到的有效配置禁用其余服务。
 async function isolatedTurnArgs(bin, cwd, skills, mcp, signal) {
   const list = await capture(bin, ['mcp', 'list', '--json', ...disableExtensions], { cwd, signal });
@@ -180,14 +174,21 @@ async function isolatedTurnArgs(bin, cwd, skills, mcp, signal) {
   }
   return isolationArgs(undefined, { skills, mcp, configuredServers: servers.map(s => s.name) });
 }
+function emit(text, message, onDelta) {
+  if (typeof message !== 'string' || !message) return text;
+  const piece = (text ? '\n\n' : '') + message.trim();
+  onDelta(piece);
+  return text + piece;
+}
+
 /** 接不上上次的会话（被删了、过期了）：调用方据此改发完整上下文开新会话。 */
-const resumeFailedError = (why) => Object.assign(new Error(tr('Codex 接不上上次的会话：{0}', [brief(why || '', 200)])), { resumeFailed: true });
+const resumeFailedError = (why) => Object.assign(new Error(tr('Codex 接不上上次的会话：{0}', [brief(why, 200)])), { resumeFailed: true });
 
 /**
  * sessionId：续接这个会话（只发新内容，系统提示不再重复）；keepSession：新开的会话要留着，返回它的 sessionId。
  * 两者都没有时照旧一次性（--ephemeral）。
  */
-export async function runTurn({ system, prompt, images = [], skills = [], mcp = {}, readonlyMcp = [], model, effort, cwd, access = 'edit', noTools = false, signal, onDelta, onActivity, onRaw, onApproval, binOverride, sessionId, keepSession = false }) {
+export async function runTurn({ system, prompt, images = [], skills = [], mcp = {}, readonlyMcp = [], model, effort, cwd, access = 'edit', noTools = false, signal, onDelta = () => {}, onActivity = () => {}, onRaw, onApproval, binOverride, sessionId, keepSession = false }) {
   const bin = await findBin(binOverride);
   if (!bin) throw new Error(tr('没有找到 Codex'));
   if (noTools) { skills = []; mcp = {}; access = 'read'; }
@@ -216,16 +217,9 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
   let usage;
   let threadId = null;
   const warnings = [];
-  const emit = (t) => {
-    if (!t) return;
-    const piece = (text ? '\n\n' : '') + t.trim();
-    text += piece;
-    onDelta?.(piece);
-  };
 
-  const r = await runCodex({
-    cmd: bin,
-    args,
+  const r = await runJsonl({
+    ...nodeShimCommand(bin, args),
     cwd,
     input,
     signal,
@@ -234,16 +228,16 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
       const item = ev.item || {};
       if (ev.type === 'thread.started') threadId = ev.thread_id || null;
       else if (ev.type === 'item.started') {
-        if (item.type === 'command_execution') onActivity?.({ kind: 'command', label: tr('运行 {0}', [shortCommand(item.command)]) });
-        else if (item.type === 'web_search' && item.query) onActivity?.({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
+        if (item.type === 'command_execution') onActivity({ kind: 'command', label: tr('运行 {0}', [shortCommand(item.command)]) });
+        else if (item.type === 'web_search' && item.query) onActivity({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
       } else if (ev.type === 'item.completed') {
-        if (item.type === 'agent_message') emit(item.text);
+        if (item.type === 'agent_message') text = emit(text, item.text, onDelta);
         else if (item.type === 'file_change') {
           // changes 可能是数组 [{ path }]，也可能是 { 路径: {...} }
           const list = Array.isArray(item.changes) ? item.changes.map((c) => c.path) : Object.keys(item.changes || {});
-          for (const p of list) onActivity?.(editActivity(p, tr('修改 {0}', [path.basename(p || '')])));
-        } else if (item.type === 'web_search' && item.query) onActivity?.({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
-        else if (item.type === 'mcp_tool_call') onActivity?.({ kind: 'tool', label: `${item.server || ''} ${item.tool || ''}`.trim() || tr('工具') });
+          for (const p of list) onActivity(editActivity(p, tr('修改 {0}', [path.basename(p || '')])));
+        } else if (item.type === 'web_search' && item.query) onActivity({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
+        else if (item.type === 'mcp_tool_call') onActivity({ kind: 'tool', label: `${item.server || ''} ${item.tool || ''}`.trim() || tr('工具') });
         else if (item.type === 'error' && !/Ignored unsupported/i.test(item.message || '')) warnings.push(item.message);
       } else if (ev.type === 'turn.completed') {
         usage = execUsage(ev.usage);
@@ -302,12 +296,6 @@ async function runAsking({ bin, images, mountArgs, mcp, input, model, effort, cw
   let text = '';
   let failure = null;
   const warnings = [];
-  const emit = (t) => {
-    if (!t) return;
-    const piece = (text ? '\n\n' : '') + t.trim();
-    text += piece;
-    onDelta?.(piece);
-  };
 
   async function answer(m, ctl) {
     const p = m.params || {};
@@ -340,9 +328,8 @@ async function runAsking({ bin, images, mountArgs, mcp, input, model, effort, cw
     }
   }
 
-  const r = await runCodex({
-    cmd: bin,
-    args: ['app-server', ...mountArgs, '-c', 'web_search="live"'],
+  const r = await runJsonl({
+    ...nodeShimCommand(bin, ['app-server', ...mountArgs, '-c', 'web_search="live"']),
     cwd,
     keepInput: true,
     signal,
@@ -377,12 +364,12 @@ async function runAsking({ bin, images, mountArgs, mcp, input, model, effort, cw
       const p = m.params || {};
       const item = p.item || {};
       if (m.method === 'item/started') {
-        if (item.type === 'commandExecution') onActivity?.({ kind: 'command', label: tr('运行 {0}', [shortCommand(item.command)]) });
+        if (item.type === 'commandExecution') onActivity({ kind: 'command', label: tr('运行 {0}', [shortCommand(item.command)]) });
       } else if (m.method === 'item/completed') {
-        if (item.type === 'agentMessage') emit(item.text);
-        else if (item.type === 'fileChange') for (const c of item.changes || []) onActivity?.(editActivity(c.path, tr('修改 {0}', [path.basename(c.path || '')])));
-        else if (item.type === 'webSearch' && item.query) onActivity?.({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
-        else if (item.type === 'mcpToolCall') onActivity?.({ kind: 'tool', label: `${item.server || ''} ${item.tool || ''}`.trim() || tr('工具') });
+        if (item.type === 'agentMessage') text = emit(text, item.text, onDelta);
+        else if (item.type === 'fileChange') for (const c of item.changes || []) onActivity(editActivity(c.path, tr('修改 {0}', [path.basename(c.path || '')])));
+        else if (item.type === 'webSearch' && item.query) onActivity({ kind: 'search', label: tr('搜索：{0}', [brief(item.query, 60)]) });
+        else if (item.type === 'mcpToolCall') onActivity({ kind: 'tool', label: `${item.server || ''} ${item.tool || ''}`.trim() || tr('工具') });
       } else if (m.method === 'thread/tokenUsage/updated') {
         if (sessionId && !base) base = tokensBefore(p.tokenUsage);
         tokens = p.tokenUsage || tokens;

@@ -122,6 +122,8 @@ test('openai-compatible asks for usage, records it, and drops the option for end
       return new Response('{"error":{"message":"Unrecognized request argument supplied: stream_options"}}', { status: 400 });
     }
     return new Response([
+      'data: null',
+      'data: {"choices":[{"delta":{"content":{}}}]}',
       'data: {"choices":[{"delta":{"content":"fixture reply"}}]}',
       'data: {"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":30}}}',
       'data: [DONE]',

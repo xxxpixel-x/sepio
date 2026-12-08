@@ -129,10 +129,10 @@ async function readConfig(root) {
   if (cfgCache.root === root && Date.now() - cfgCache.at < 60_000) return cfgCache.value;
   const c = command(root, ['--profile', 'headless', '--dump-config']);
   const r = await capture(c.cmd, c.args, { env: c.env });
-  const text = String(r.stdout || '').replace(/\r/g, '');
-  const block = (id) => (text.match(new RegExp(`^- id: ${id}\\n((?:[ \\t].*(?:\\n|$))*)`, 'm')) || [])[1] || '';
+  const text = r.stdout.replace(/\r/g, '');
+  const block = (id) => text.match(new RegExp(`^- id: ${id}\\n((?:[ \\t].*(?:\\n|$))*)`, 'm'))?.[1] || '';
   const field = (b, k) => {
-    const v = (b.match(new RegExp(`^\\s+${k}:[ \\t]*(.+)$`, 'm')) || [])[1]?.trim() || '';
+    const v = b.match(new RegExp(`^\\s+${k}:[ \\t]*(.+)$`, 'm'))?.[1]?.trim() || '';
     return v.startsWith('!!') ? '' : v.replace(/^(['"])(.*)\1$/, '$2');
   };
   const agent = block('agent-default-model');

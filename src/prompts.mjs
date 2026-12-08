@@ -104,7 +104,7 @@ export function attachmentText(m, root) {
 function line(m, full, names, canReadMemoryDir) {
   const who = m.kind === 'user' ? tr('我') : m.name;
   const parts = [];
-  if (m.only && names?.has(m.only)) parts.push(tr('（只问 {0}）', [names.get(m.only)]));
+  if (m.only && names.has(m.only)) parts.push(tr('（只问 {0}）', [names.get(m.only)]));
   if (m.kind === 'task') parts.push(tr('（任务空间「{0}」结束了，这是协调者的总结）', [m.title]));
   if (m.interrupted) parts.push(tr('（发言被打断）'));
   const text = attachmentText(m).trim();
@@ -135,11 +135,11 @@ export function turnPrompt(space, member, opts) {
 }
 
 export function buildTurnContext(space, member, opts = {}) {
-  const { reason, api = false, canReadMemoryDir = member?.engine === 'pi', files, since, recent, background, system = '', importBlocks, memory, memoryDir,
+  const { reason, api = false, canReadMemoryDir = member.engine === 'pi', files, since, recent, background, system = '', importBlocks, memory, memoryDir,
     recap = '', recapUptoSeq = 0, handoffNote = '', lastMemoryId, tokenBudget = member.engine ? budgetFor(contextWindowFor(member)) : 80000 } = opts;
   const pool = space.messages.slice(since ?? 0).filter(visible);
   const start = since == null && recent ? space.messages.slice(0, recent).filter(visible).length : 0;
-  const names = new Map((space.members || []).map((m) => [m.id, m.name]));
+  const names = new Map(space.members?.map((m) => [m.id, m.name]));
   const lines = pool.map((m, i) => ({ seq: m.seq, text: line(m, recent != null && i >= start || i >= pool.length - RECENT_FULL, names, canReadMemoryDir) }));
   const query = pool.findLast((m) => m.kind === 'user')?.text || pool.at(-1)?.text || '';
   const references = [query, ...(since != null ? pool : pool.slice(-3)).map((m) => m.text), recap, handoffNote].join('\n');
@@ -157,8 +157,8 @@ export function buildTurnContext(space, member, opts = {}) {
     imports: space.background ? [{ fullText: space.background, summaryText: space.background }]
       : importBlocks || (background ? [{ fullText: background, summaryText: background }] : []),
     handoff: handoffNote ? tr('# 上个会话的交接说明') + '\n' + handoffNote : '',
-    recap: recap ? recapTitle + '\n' + recap : '', lastMemoryId: memory?.latestId ?? memory?.entries().at(-1)?.id ?? 0,
-    memory: (limits) => memoryForTurn({ memory, memoryDir, query, references, messages: space.messages, sinceId: since != null ? lastMemoryId ?? 0 : undefined, api, canReadMemoryDir }, limits),
+    recap: recap ? recapTitle + '\n' + recap : '', lastMemoryId: memory?.latestId ?? 0,
+    memory: (limits) => memoryForTurn({ memory, memoryDir, query, references, messages: space.messages, sinceId: since != null ? lastMemoryId ?? 0 : undefined, canReadMemoryDir }, limits),
     compose: (s) => {
       const history = s.recent ? `# ${since != null ? tr('你上次发言之后的新消息') : tr('聊天记录')}${s.omitted ? tr('（更早的 {0} 条已省略）', [s.omitted]) : ''}\n${s.recent}`
         : since != null ? tr('# 你上次发言之后没有新消息') : '';

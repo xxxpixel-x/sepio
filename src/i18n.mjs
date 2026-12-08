@@ -412,7 +412,6 @@ export const en = {
   '全局记忆整理模型仅支持 Gemini API 或 OpenAI 兼容接口': 'Global memory organizer only supports Gemini API or OpenAI-compatible providers',
   '全局记忆整理模型（Gemini API）未配置 API key，请在设置中检查': 'Global memory organizer (Gemini API) has no API key configured. Check Settings',
   '全局记忆整理模型指定的接口已失效，请在设置中重新选择': 'The provider selected for the global memory organizer is no longer available. Re-select it in Settings',
-  '全局记忆整理模型配置无效，请在设置中重新选择': 'Invalid global memory organizer configuration. Re-select it in Settings',
   '没有可用的记忆整理成员': 'No available member to organize memory',
   '这个任务已经结束，不能修改记忆库': 'This task has finished and its memory cannot be edited',
   '这个任务已经结束，不能整理记忆库': 'This task has finished and its memory cannot be organized',
@@ -668,7 +667,6 @@ Relevant quotes: 1, 2`,
   '（无标题）': '(Untitled)',
   '会话 id 不对': 'Invalid session ID',
   '找不到这段 Codex 对话': 'Codex conversation not found',
-  '当前 Node 版本不能解压 DeepSeek Harness 的记录（需要 Node 22.15 以上）': 'Reading DeepSeek Harness records requires Node 22.15 or later',
   '找不到这段 DeepSeek Harness 对话': 'DeepSeek Harness conversation not found',
   '找不到这段 Gemini CLI 对话': 'Gemini CLI conversation not found',
   '不支持的来源': 'Unsupported source',
@@ -1378,7 +1376,7 @@ export function resolveLanguage(setting = 'system', locales = []) {
 
 export function t(key, vars = {}, language = getLanguage()) {
   const fallback = Object.hasOwn(zh, key) ? zh[key] : key;
-  const text = (language === 'en' && Object.hasOwn(en, key) ? en[key] : fallback) ?? fallback;
+  const text = language === 'en' && Object.hasOwn(en, key) ? en[key] : fallback;
   return text.replace(/\{(\w+)\}/g, (match, name) => Object.hasOwn(vars, name) ? String(vars[name]) : match);
 }
 

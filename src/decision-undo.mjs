@@ -30,14 +30,24 @@ export function planUndo(before, run, decision) {
   return { fields: differences(before, run, roundFields), tasks, ...(order && { order }) };
 }
 
+// 老判断卡序列化时会省略 undefined；这些字段在当前轮次加载时已有默认值。
+function savedValue(key, value) {
+  if (value == null) {
+    if (['acceptance', 'proposedChecks', 'pendingChecks', 'stops'].includes(key)) return [];
+    if (key === 'fixes') return 0;
+  }
+  return value;
+}
+
 function restoreFields(obj, changes, strict = []) {
   for (const [k, value] of Object.entries(changes)) {
-    if (!same(obj[k], value.after)) {
-      if (strict.includes(k) && !same(obj[k], value.before)) throw conflict();
+    const before = savedValue(k, value.before);
+    if (!same(obj[k], savedValue(k, value.after))) {
+      if (strict.includes(k) && !same(obj[k], before)) throw conflict();
       continue;
     }
-    if (value.before === undefined) delete obj[k];
-    else obj[k] = structuredClone(value.before);
+    if (before === undefined) delete obj[k];
+    else obj[k] = structuredClone(before);
   }
 }
 
@@ -49,12 +59,12 @@ export function beforeDecision(run, reply) {
   if (reply.decision.type !== 'change') return result;
   if (!undo || run.closed) throw conflict();
   restoreFields(result, undo.fields, ['acceptance', 'proposedChecks']);
-  if (result.stops?.length) result.paused = true;
+  if (result.stops.length) result.paused = true;
   for (const change of undo.tasks) {
     const task = result.tasks.find(t => t.id === change.id);
     if (!task || ['approved', 'skipped'].includes(task.status)) throw conflict();
     if (change.added) {
-      if (definition.some(k => !same(task[k], change.added[k]))) throw conflict();
+      if (definition.some(k => !same(task[k], savedValue(k, change.added[k])))) throw conflict();
       task.removed = true;
       task.status = 'cancelled';
     } else {
@@ -83,7 +93,7 @@ export function beforeDecision(run, reply) {
 }
 
 function removeDecisionNotes(task, reply, keepCounters = false) {
-  const notes = task.notes || [];
+  const notes = task.notes;
   const owned = new Set(notes.filter(n => n.decisionId === reply.id));
   // 老卡片没有 decisionId，按任务、原文和卡片时间匹配；有歧义时保留原记录。
   if (!owned.size) for (const entry of reply.decision.notes || []) {
@@ -134,5 +144,5 @@ export async function undoDecision(run, reply, replacement) {
   // 撤回过程中其他子任务仍可能结束或暂停，只复原仍对应这次判断的轮次字段。
   restoreFields(d, reply.decisionUndo.fields);
   if (d.stops.length) d.paused = true;
-  d.planVersion = (d.planVersion || 0) + 1;
+  d.planVersion++;
 }

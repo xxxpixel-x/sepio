@@ -48,7 +48,7 @@ export function createThreads(host) {
     } else if (ref.taskId) {
       const round = host.round(ref.roundId || host.roundId);
       const task = round?.tasks.find(t => t.id === ref.taskId);
-      if (task) return { roundId: round.id, taskId: task.id, text: [task.id + ' ' + task.title, task.spec, ...(task.acceptance || [])].join('\n') };
+      if (task) return { roundId: round.id, taskId: task.id, text: [task.id + ' ' + task.title, task.spec, ...task.acceptance].join('\n') };
     } else if (ref.summaryId || ref.messageId) {
       const summary = !!ref.summaryId;
       const m = host.message(ref.summaryId || ref.messageId);

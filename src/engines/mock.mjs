@@ -4,6 +4,7 @@ import { t as tr } from '../i18n.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { handoffSystem } from '../context.mjs';
 import { editActivity, AbortedError } from './proc.mjs';
 
@@ -21,12 +22,13 @@ export const meta = {
   usage: { tokens: true, context: true, quota: true }, // 编造的用量，见 fakeUsage
 };
 
-const sleep = (ms, signal) => new Promise((resolve, reject) => {
-  if (signal?.aborted) return reject(new AbortedError());
-  const abort = () => { clearTimeout(timer); reject(new AbortedError()); };
-  const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, ms);
-  signal?.addEventListener('abort', abort, { once: true });
-});
+async function sleep(ms, signal) {
+  try { await delay(ms, undefined, { signal }); }
+  catch (err) {
+    if (err.name === 'AbortError') throw new AbortedError();
+    throw err;
+  }
+}
 
 export async function detect() {
   return { available: true, ready: true, note: tr('演示模式，不调用任何 AI') };
@@ -39,7 +41,7 @@ const discussion = text => ({ type: 'discuss', title: text.split('\n')[0].slice(
 
 /** 演示判断也遵循用户在判断卡片或清单上指定的处理方式。 */
 function mockTriage(prompt, names, requested) {
-  const said = prompt.split(tr('# 用户刚发来的消息')).pop() || '';
+  const said = prompt.split(tr('# 用户刚发来的消息')).at(-1);
   const text = (said.match(/>\n([\s\S]*?)\n<\//) || [, said])[1].trim();
   const tasks = [...prompt.matchAll(/^## ([A-Za-z0-9-]+) (.+?)(?:（负责：| \(assigned to )(.+?)(?:，|, )(.+?)(?:，|, |）|\))/gm)]
     .map((m) => ({ id: m[1], title: m[2], assignee: m[3], status: m[4] }));
@@ -69,7 +71,7 @@ ${JSON.stringify(j)}
 async function stream(text, onDelta, signal) {
   for (let i = 0; i < text.length; i += 6) {
     await sleep(15, signal);
-    onDelta?.(text.slice(i, i + 6));
+    onDelta(text.slice(i, i + 6));
   }
   return { text };
 }
@@ -93,10 +95,10 @@ export async function runTurn(opts) {
   return { ...r, trackedWrites: true, ...(opts.keepSession || opts.sessionId ? { sessionId: opts.sessionId || 'mock-session-' + randomUUID() } : {}), usage: fakeUsage(opts, r.text) };
 }
 
-async function reply({ system, prompt, images = [], cwd, access, signal, onDelta, onActivity, onRaw, onApproval }) {
+async function reply({ system, prompt, images = [], cwd, access, signal, onDelta = () => {}, onActivity = () => {}, onRaw = () => {}, onApproval }) {
   const me = (system.match(/(?:你是「|You are “)([^」”]+)[」”]/) || [])[1] || tr('演示');
   const members = [...system.matchAll(/^- @([^（(\s]+)/gm)].map((m) => m[1]);
-  onRaw?.(`{"type":"mock.start","me":"${me}"}`);
+  onRaw(`{"type":"mock.start","me":"${me}"}`);
   if (system === handoffSystem()) {
     const refs = prompt.split('\n').slice(1).filter((s) => /走不通|失败|未完成|待办|failed|didn.t work|unfinished|pending/i.test(s));
     return { text: refs.slice(-3).join('\n') || tr('[无]') };
@@ -162,7 +164,7 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
     return stream((answer ? tr('（演示）上一轮已结束，可以查看计划和总结。') : '') + '\n```json\n' + JSON.stringify(decision) + '\n```', onDelta, signal);
   }
   // ---- 任务空间：你中途发来的消息，协调者判断怎么处理 ----
-  if (system.includes(tr('又发来一条消息'))) return stream(mockTriage(prompt, members.length ? [me, ...members.filter((n) => n !== me)] : [me], requested), onDelta, signal);
+  if (system.includes(tr('又发来一条消息'))) return stream(mockTriage(prompt, [me, ...members.filter((n) => n !== me)], requested), onDelta, signal);
   // ---- 聊天空间 → 任务空间：把选出的讨论提炼成目标 ----
   if (system.includes(tr('提炼成任务目标'))) return stream(tr('（演示）把讨论里定下的方案做出来\n\n- 要做：按讨论里的方案改共享文件夹里的文档\n- 已定：先写要点，再汇总\n- 不做：发布和部署\n- 完成标准：方案.md 写好，大家看过没有异议\n\n待定：无'), onDelta, signal);
   // ---- 整理导入的对话 ----
@@ -181,7 +183,7 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
       for (const f of files) {
         const p = path.join(cwd, f);
         fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').filter((l) => !/^(<<<<<<<|=======|>>>>>>>)/.test(l)).join('\n'));
-        onActivity?.(editActivity(f, tr('解决冲突 {0}', [f])));
+        onActivity(editActivity(f, tr('解决冲突 {0}', [f])));
       }
       return stream(tr('我解决了 {0} 里的冲突，保留了双方的内容。\n结果：完成', [files.join('、')]), onDelta, signal);
     }
@@ -191,8 +193,8 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
       return stream(tr('我需要先知道周报是给谁看的。\n结果：需要确认：周报的读者是老板还是团队成员？'), onDelta, signal);
     }
     const feedback = prompt.includes(tr('# 用户的意见')) ? tr('（已按意见修改）') : '';
-    onActivity?.(editActivity(file, tr('修改 {0}', [file])));
-    onRaw?.(`{"type":"mock.write","file":"${file}"}`);
+    onActivity(editActivity(file, tr('修改 {0}', [file])));
+    onRaw(`{"type":"mock.write","file":"${file}"}`);
     fs.writeFileSync(path.join(cwd, file), tr('# {0}\n\n- {1} 写的内容{2}\n', [file.replace('.md', ''), me, feedback]));
     await sleep(800, signal);
     return stream(tr('我在 {0} 里写好了内容{1}。没有发现问题。没有剩下的事。\n结果：完成', [file, feedback]), onDelta, signal);
@@ -208,7 +210,7 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
     ? tr('收到。我是**{0}**，先说说我的看法：这个问题可以拆成两步——先明确目标，再挑最小的可行方案验证。', [me])
     : tr('同意 **{0}** 的思路。我补充一点：把结论记到共享文档里，方便之后回看。', [lastSpeaker]);
   if (access !== 'read' && myTurns === 0) {
-    onActivity?.(editActivity(tr('共享文档.md'), tr('修改 共享文档.md')));
+    onActivity(editActivity(tr('共享文档.md'), tr('修改 共享文档.md')));
     const f = path.join(cwd, tr('共享文档.md'));
     const old = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : tr('# 共享文档\n');
     fs.writeFileSync(f, tr('{0}- {1}：先明确目标，再做最小验证。\n', [old.replace(/\n*$/, '\n'), me]));
@@ -219,7 +221,7 @@ async function reply({ system, prompt, images = [], cwd, access, signal, onDelta
     const d = await onApproval({ command: 'npm test && git status' });
     const note = d.note ? `（${d.note}）` : '';
     if (d.allow) {
-      onActivity?.({ kind: 'command', label: tr('运行 npm test && git status') });
+      onActivity({ kind: 'command', label: tr('运行 npm test && git status') });
       text += tr('\n\n测试跑过了，全部通过。') + note;
     } else {
       text += tr('\n\n好，先不跑测试{0}。', [note]);

@@ -164,7 +164,6 @@ export class WorkspaceHistory {
 
   readChangeContent(e) {
     if (e.sensitive || this.isSensitive(e.path)) return { before: null, after: null };
-    if ('before' in e && 'after' in e) return { before: e.before, after: e.after };
     const entries = this.byPath.get(e.path) ?? [];
     let i = entries.indexOf(e);
     if (i < 0) {

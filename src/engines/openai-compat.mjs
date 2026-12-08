@@ -46,9 +46,9 @@ export async function detect({ conn } = {}) {
   if (!baseOf(conn)) return { available: true, ready: false, note: tr('请填写接口地址') };
   const headers = conn.apiKey ? { Authorization: `Bearer ${conn.apiKey}` } : {};
   try {
-    const res = await request(`${baseOf(conn)}/models`, { headers, idleMs: 30_000, name: conn?.name || tr('接口') });
+    const res = await request(`${baseOf(conn)}/models`, { headers, idleMs: 30_000, name: conn.name || tr('接口') });
     if (!conn.apiKey && [401, 403].includes(res.status)) {
-      await cancelBody(res);
+      cancelBody(res);
       return { available: true, ready: false, note: tr('需要填写 API key') };
     }
     if (!res.ok) return { available: true, ready: false, note: tr('连接失败：{0}', [await errorText(res)]) };
@@ -105,9 +105,10 @@ export async function runTurn({ system, prompt, images = [], onNoImages, model, 
   let text = '';
   let usage;
   await readSse(res, (chunk) => {
+    if (!chunk) return;
     if (chunk.usage) usage = usageFrom(chunk.usage);
     const d = chunk.choices?.[0]?.delta;
-    if (d?.content) { text += d.content; onDelta?.(d.content); }
+    if (typeof d?.content === 'string' && d.content) { text += d.content; onDelta?.(d.content); }
   }, signal);
   if (!text.trim()) throw new Error(tr('{0} 没有返回内容', [conn.name || tr('接口')]));
   return { text, model: name, ...(usage ? { usage } : {}) };

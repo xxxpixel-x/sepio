@@ -100,6 +100,9 @@ export async function libraryHttp(t, options = {}) {
  */
 export function beginTask(space, { objective, coordinatorId, discuss = true, autoApprove = false, autonomy, maxParallel } = {}) {
   space.data.kind = 'task';
+  space.data.backlog = [];
+  space.data.threads = [];
+  space.data.checks = [];
   space.data.pendingTask = { objective, coordinatorId: coordinatorId || space.data.members[0].id, autonomy, discuss, autoApprove, maxParallel };
   return space.startTask();
 }

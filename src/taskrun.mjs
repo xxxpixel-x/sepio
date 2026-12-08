@@ -24,7 +24,7 @@ import { Workspace, isSensitiveFile } from './workspace.mjs';
 import { readCheckDefinitions, confirmCommandPaths, definitionPreview, confirmedText } from './check-definitions.mjs';
 import { runChecks, sameFailure } from './verify.mjs';
 import { quotaNearLimit } from './usage.mjs';
-import { directChild, insideDir } from './paths.mjs';
+import { directChild, insideDir, physicalPath } from './paths.mjs';
 import { withOverflowRetry, assembleContext, memoryForTurn } from './context.mjs';
 import { importBlocks } from './imports.mjs';
 import { clarificationDecision } from './memory/organize.mjs';
@@ -53,7 +53,6 @@ const SATISFIED = new Set(['approved', 'skipped']);
 const SETTLED = new Set(['approved', 'skipped', 'cancelled']);
 const MAX_LOG = 600;
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const realPath = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
 
 // 即使起草人只返回 JSON，规划记录也能指出这版实际改了什么。
 function planEdits(before, after) {
@@ -75,7 +74,7 @@ function planEdits(before, after) {
 
 export function extractTaskPaths(text) {
   const out = new Set();
-  const cleaned = String(text || '').replace(/[a-z]+:\/\/\S+/gi, ' ');
+  const cleaned = text.replace(/[a-z]+:\/\/\S+/gi, ' ');
   for (const m of cleaned.matchAll(/(?:^|[\s`'"（(【\[,，;；:：])(\.?\/?(?:[\w.\-\u4e00-\u9fff]+[/\\])+[\w.\-\u4e00-\u9fff]+\.[A-Za-z0-9]{1,10}|[\w.\-\u4e00-\u9fff]+\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|css|html|py|go|rs|java|yml|yaml|toml|sh|cmd|ps1))(?=$|[\s`'"）)】\],，;；:：。])/g)) {
     const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
     if (p && !p.startsWith('../')) out.add(p);
@@ -148,6 +147,25 @@ export function stopText(s) {
   }
 }
 
+// 历史轮次只读取数据，不需要启动 TaskRun 的恢复逻辑。
+export function normalizeRun(data) {
+  data.notes ??= [];
+  data.acceptance ??= [];
+  data.proposedChecks ??= [];
+  data.pendingChecks ??= [];
+  data.planVersion ??= 0;
+  data.stops ??= [];
+  data.quotaWarned ??= [];
+  if (data.git) data.git.sub ??= '';
+  for (const task of data.tasks) {
+    task.notes ??= [];
+    task.acceptance ??= [];
+    task.changes ??= [];
+    task.verify ??= [];
+    task.fixes ??= 0;
+  }
+}
+
 export class TaskRun extends EventEmitter {
   constructor(host, data, { restore = true } = {}) {
     super();
@@ -162,10 +180,7 @@ export class TaskRun extends EventEmitter {
     this.inbox = [];          // 你发来、协调者还没处理的消息
     this.thinking = false;    // 协调者正在判断
     this.dispatching = new Map(); // taskId -> 正在进行的这一次（停掉后要等它收尾）
-    data.acceptance ??= [];
-    data.stops ??= [];
-    data.quotaWarned ??= [];
-    for (const t of data.tasks) { t.verify ??= []; t.fixes ??= 0; }
+    normalizeRun(data);
     if (!restore) return;
     // 软件重启后恢复：进行中的步骤都算中断
     for (const t of data.tasks) {
@@ -192,7 +207,7 @@ export class TaskRun extends EventEmitter {
     Object.assign(data, settings);
     if (data.status === 'clarifying' && data.autonomy !== 'auto') delete data.clarify.deadline;
     // 软件关闭时协调者还没回的消息：不自动重发，标记一下
-    for (const m of host.messages || []) {
+    for (const m of host.messages) {
       if (m.queued) { m.queued = false; m.unanswered = true; }
       if (m.streaming) { m.streaming = false; m.interrupted = true; }
     }
@@ -211,7 +226,7 @@ export class TaskRun extends EventEmitter {
         repo: pre.repo,
         // git 给的仓库路径是真实路径；共享文件夹可能经过链接（macOS 的 /var → /private/var、
         // Windows 的短文件名或目录联接），两边都换成真实路径再算相对位置
-        sub: path.relative(realPath(pre.repo), realPath(host.workspacePath)),
+        sub: path.relative(physicalPath(pre.repo), physicalPath(host.workspacePath)),
         baseBranch: pre.branch,
         intBranch: `sepio-${id}`,
       } : null,
@@ -261,10 +276,10 @@ export class TaskRun extends EventEmitter {
     return {
       ...round,
       planning: { messages: d.planning.messages },
-      stops: (d.stops || []).map(({ hashes, ...s }) => ({ ...s, message: stopText(s) })),
+      stops: d.stops.map(({ hashes, ...s }) => ({ ...s, message: stopText(s) })),
       tasks: d.tasks.map((t) => ({
         ...t,
-        verify: (t.verify || []).map(v => ({ ...v, checks: v.checks.map(({ out, ...c }) => c) })),
+        verify: t.verify.map(v => ({ ...v, checks: v.checks.map(({ out, ...c }) => c) })),
         attempts: t.attempts.map(({ log, ...a }) => ({ ...a, logLines: log?.length || 0 })),
       })),
     };
@@ -291,23 +306,22 @@ export class TaskRun extends EventEmitter {
     this.data.updatedAt = Date.now();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      if (this.host.saveAsync) this.host.saveAsync();
-      else this.host.save();
+      this.host.saveAsync();
       this.host.emit({ type: 'run', run: this.publicView() });
     }, 200);
   }
 
   // ---------- 调用 AI（统一处理流式、日志、文件块） ----------
   buildContext(member, { system, prompt, task, files, tokenBudget }) {
-    const h = this.host, api = h.registry.isApi(member.engine);
+    const h = this.host;
     const taskText = task ? task.title + '\n' + task.spec : '';
-    const taskFiles = task ? [...new Set([...(task.files || []), ...extractTaskPaths(taskText), ...(task.changes || []).map((c) => c.path)])] : [];
-    const ref = id => h.memoryTaskId?.(id) ?? id;
+    const taskFiles = task ? [...new Set([...extractTaskPaths(taskText), ...task.changes.map((c) => c.path)])] : [];
+    const ref = id => h.memoryTaskId(id);
     const focus = task ? { id: ref(task.id), deps: task.deps.map(ref), files: taskFiles, text: taskText } : { coordinator: true };
     const base = typeof prompt === 'function' ? prompt('') : prompt;
-    return assembleContext({ system, tokenBudget, imports: importBlocks(h.messages || []), files,
-      lines: [{ text: base }], memory: (limits) => memoryForTurn({ memory: h.memory, memoryDir: h.memoryDir, api,
-        canReadMemoryDir: h.registry.supportsReadOnlyDirs?.(member.engine) ?? (member.engine === 'pi'),
+    return assembleContext({ system, tokenBudget, imports: importBlocks(h.messages), files,
+      lines: [{ text: base }], memory: (limits) => memoryForTurn({ memory: h.memory, memoryDir: h.memoryDir,
+        canReadMemoryDir: h.registry.supportsReadOnlyDirs(member.engine),
         task: focus, query: focus.text || this.data.objective, references: base, messages: h.messages }, limits),
       compose: (s) => [s.imports, s.memory.prefix, s.memory.extras, typeof prompt === 'function' ? prompt(s.files) : base].filter(Boolean).join('\n\n'),
     });
@@ -339,7 +353,7 @@ export class TaskRun extends EventEmitter {
         }
       }
       if (pinned) {
-        const usage = this.host.latestUsage?.(member.id);
+        const usage = this.host.latestUsage(member.id);
         if (quotaNearLimit(usage, clock.now()) && usage.quota.usedPct >= 100) throw new Error(tr('额度已用完'));
         const status = await this.host.registry.detect(member.engine);
         if (!status.available || (!member.source && !status.ready)) throw new Error(status.note || tr('引擎未就绪'));
@@ -424,7 +438,7 @@ export class TaskRun extends EventEmitter {
     const opinions = options?.feedback?.filter(f => f.user);
     if (d.review?.draft && opinions?.length) {
       if (['reviewing', 'revising', 'compiling'].includes(d.review.status)) request.redraft = true;
-      else (d.notes ??= []).push(...opinions.map(f => f.text));
+      else d.notes.push(...opinions.map(f => f.text));
     }
     d.status = 'planning';
     d.error = null;
@@ -454,12 +468,12 @@ export class TaskRun extends EventEmitter {
       d.tasks = this.normalizeTasks(draft.tasks).map(t => this.blankTask(t));
       d.acceptance = draft.acceptance;
       d.proposedChecks = draft.checks.filter(cmd => !d.checks.includes(cmd));
-      d.planVersion = (d.planVersion || 0) + 1;
+      d.planVersion++;
       const defaults = (d.clarify?.resolvedAt != null ? d.clarify.questions : [])
         .filter(q => !Object.hasOwn(d.clarify.answers, q.id)).map(q => clarificationDecision(q, d.clarify.answers));
       const assumptions = draft.assumptions.length ? draft.assumptions : (d.assumptions || []).slice(defaults.length);
       d.assumptions = [...defaults, ...assumptions];
-      this.host.recordPlanDecisions?.(d);
+      this.host.recordPlanDecisions(d);
       if (d.review) delete d.review.draft;
       delete d.planning.request;
       d.status = 'plan_review';
@@ -522,7 +536,7 @@ export class TaskRun extends EventEmitter {
       return null;
     }
     if (review.status === 'finalizing') {
-      this.host.recordPlanDecisions?.(d);
+      this.host.recordPlanDecisions(d);
       const result = await this.writePlan(review.draft, [], { phase: 'final' });
       review.finalMessageId = result.messageId;
       review.draft = result.draft;
@@ -588,7 +602,7 @@ export class TaskRun extends EventEmitter {
     c.resolvedAt = clock.now();
     c.defaulted = c.questions.filter((q) => !Object.hasOwn(c.answers, q.id)).map((q) => q.id);
     if (timedOut) c.timedOut = true;
-    this.host.recordPlanDecisions?.(this.data);
+    this.host.recordPlanDecisions(this.data);
     this.changed();
     this.host.track(this.plan());
   }
@@ -623,20 +637,20 @@ export class TaskRun extends EventEmitter {
 
   adoptProposals(selected, automatic) {
     const d = this.data;
-    const fresh = d.proposedChecks || [];
+    const fresh = d.proposedChecks;
     const accepted = automatic ? [] : fresh.filter(cmd => selected === undefined || planLines(selected).includes(cmd));
     this.rememberCheckCommands([...d.checks, ...accepted]);
-    if (automatic) d.pendingChecks = planLines([...(d.pendingChecks || []), ...fresh]);
+    if (automatic) d.pendingChecks = planLines([...d.pendingChecks, ...fresh]);
     else {
       d.checks = planLines([...d.checks, ...accepted]);
-      this.host.confirmedChecks = planLines([...(this.host.confirmedChecks || []), ...accepted]);
+      this.host.confirmedChecks = planLines([...this.host.confirmedChecks, ...accepted]);
     }
     d.proposedChecks = [];
   }
 
   confirmChecks(selected) {
     const d = this.data;
-    if (!d.pendingChecks?.length) throw new Error(tr('没有待确认的检查命令'));
+    if (!d.pendingChecks.length) throw new Error(tr('没有待确认的检查命令'));
     const accepted = d.pendingChecks.filter(cmd => selected === undefined || planLines(selected).includes(cmd));
     if (accepted.length) this.rememberCheckCommands([...d.checks, ...accepted]);
     this.host.confirmedChecks = planLines([...this.host.confirmedChecks, ...accepted]);
@@ -672,7 +686,7 @@ export class TaskRun extends EventEmitter {
 
   warnQuota(member, taskId, usage, stage) {
     if (!member || this.data.quotaWarned.includes(member.id)) return false;
-    usage ??= this.host.latestUsage?.(member.id);
+    usage ??= this.host.latestUsage(member.id);
     if (!quotaNearLimit(usage, clock.now())) return false;
     if (this.pinned(stage) && usage.quota.usedPct >= 100) return false; // 单一指定成员在调用前按不可用处理
     this.data.quotaWarned.push(member.id);
@@ -696,7 +710,7 @@ export class TaskRun extends EventEmitter {
     const capacity = d.mode === 'git' ? d.maxParallel : 1;
     const busy = new Set([...this.dispatching.values()].map(job => job.memberId));
     for (const t of d.tasks) {
-      if (this.dispatching.size >= capacity || d.paused) break;
+      if (this.dispatching.size >= capacity) break;
       if (t.stopping || this.dispatching.has(t.id) || this.merging.has(t.id)) continue;
       let work, member;
       if (t.status === 'ready') {
@@ -762,14 +776,14 @@ export class TaskRun extends EventEmitter {
       if (note) t.notes.push({ ts: clock.now(), text: note });
       if (stop?.type !== 'check-defs') this.resetFixes(t);
     } else if (note) {
-      (d.notes ??= []).push(note);
+      d.notes.push(note);
       for (const task of d.tasks) if (!SETTLED.has(task.status)) this.resetFixes(task);
     }
     this.clearStops(s => s === stop);
     if (stop?.type === 'check-defs') this.host.save();
     if (d.paused) return;
     if (stop?.type === 'member-unavailable') {
-      this.host.registry.invalidate?.(); // 用户可能刚刚登录或修复了连接
+      this.host.registry.invalidate(); // 用户可能刚刚登录或修复了连接
     }
     if (d.status === 'planning' && !this.controllers.has('plan')) { this.host.track(this.plan()); return; }
     if (d.status === 'clarifying') this.scheduleClarify();
@@ -787,7 +801,7 @@ export class TaskRun extends EventEmitter {
     const member = this.member(task.assigneeId);
     task.status = 'running';
     const attempt = { id: randomUUID().slice(0, 10), memberId: member?.id || task.assigneeId, engine: member?.engine || '',
-      model: member?.model || '', startedAt: Date.now(), text: '', activities: [], log: [], conflict: conflict || undefined, notes: task.notes?.length || 0 };
+      model: member?.model || '', startedAt: Date.now(), text: '', activities: [], log: [], conflict: conflict || undefined, notes: task.notes.length };
     task.attempts.push(attempt);
     this.changed();
     if (!member) {
@@ -820,7 +834,7 @@ export class TaskRun extends EventEmitter {
         try {
           const outside = this.host.ws.begin();
           if (outside.length) this.host.emit({ type: 'files_changed', changes: outside });
-        } catch (err) { this.host.reportStorageError?.('history', err); }
+        } catch (err) { this.host.reportStorageError('history', err); }
         if (api) ws = this.host.ws;
       }
 
@@ -865,7 +879,7 @@ export class TaskRun extends EventEmitter {
           attempt.changeIds = ch.map((c) => c.id);
           if (!ch.length) return;
           this.host.emit({ type: 'files_changed', changes: ch });
-          const known = new Map((task.changes || []).map((c) => [c.path, c]));
+          const known = new Map(task.changes.map((c) => [c.path, c]));
           for (const c of ch) {
             const previous = known.get(c.path);
             known.set(c.path, { ...c, ids: [...(previous ? previous.ids || [previous.id] : []), c.id] });
@@ -877,7 +891,7 @@ export class TaskRun extends EventEmitter {
           onExternal: changes => this.host.emit({ type: 'files_changed', changes }) }));
       }
     } catch (e) {
-      if (d.mode === 'direct') this.host.reportStorageError?.('history', e);
+      if (d.mode === 'direct') this.host.reportStorageError('history', e);
       attempt.error = tr('{0}记录改动失败：{1}', [attempt.error ? `${attempt.error}；` : '', e.message]);
     }
 
@@ -902,10 +916,10 @@ export class TaskRun extends EventEmitter {
     const d = this.data;
     if (d.mode !== 'git' || (!t && (!d.git.intPath || d.git.removed))) return this.host.workspacePath;
     const root = directChild(this.dir, t ? t.id : 'integration');
-    if (path.relative(root, t ? t.git.path : d.git.intPath) !== '' || !insideDir(d.git.sub || '.', root)) {
+    if (path.relative(root, t ? t.git.path : d.git.intPath) !== '' || !insideDir(d.git.sub, root)) {
       throw new Error(tr('目录超出了空间的数据范围'));
     }
-    return path.join(root, d.git.sub || '');
+    return path.join(root, d.git.sub);
   }
 
   rememberCheckCommands(commands) {
@@ -1016,7 +1030,7 @@ export class TaskRun extends EventEmitter {
     if (t.status !== 'review') throw new Error(tr('这个子任务现在不能通过'));
     if (this.merging.has(t.id)) throw new Error(tr('这个子任务正在合并，请稍等'));
     if (!automatic) this.clearStops(s => s.taskId === taskId && s.type !== 'quota');
-    if (d.mode === 'git' && t.git && t.changes?.length) {
+    if (d.mode === 'git' && t.git && t.changes.length) {
       this.merging.add(t.id);
       let r;
       try {
@@ -1035,7 +1049,7 @@ export class TaskRun extends EventEmitter {
     t.status = 'approved';
     t.approvedAt = Date.now();
     this.host.save();
-    try { this.host.recordApprovedTask?.(t); } catch (e) { console.warn(tr('写入任务结果到记忆库失败：'), e.message); }
+    this.host.recordApprovedTask(t);
     this.changed();
     this.tick();
     return { ok: true };
@@ -1136,14 +1150,14 @@ export class TaskRun extends EventEmitter {
     if (this.data.mode !== 'direct') throw new Error(tr('git 模式下没通过的改动本来就不会进入你的项目'));
     if (['running', 'verifying'].includes(t.status)) throw new Error(tr('先停止这个子任务'));
     const keptFiles = this.undoDirectChanges(t);
-    t.undone = !t.changes?.length;
+    t.undone = !t.changes.length;
     this.changed();
     return { ok: t.undone, keptFiles };
   }
 
   undoDirectChanges(t, ids, unavailableFiles) {
     const ws = this.host.ws;
-    const outstanding = new Set((t.changes || []).flatMap(c => c.ids || [c.id]));
+    const outstanding = new Set(t.changes.flatMap(c => c.ids || [c.id]));
     const wanted = ids ? new Set(ids.filter(id => outstanding.has(id))) : outstanding;
     const undone = new Set(), kept = new Set();
     // 历史按写入顺序排列，先固定本次记录，撤销本身也会追加历史。
@@ -1160,7 +1174,7 @@ export class TaskRun extends EventEmitter {
       }
     } finally {
       if (undone.size) {
-        t.changes = (t.changes || []).flatMap(c => {
+        t.changes = t.changes.flatMap(c => {
           const previous = c.ids || [c.id];
           const remaining = previous.filter(id => !undone.has(id));
           if (remaining.length === previous.length) return [c];
@@ -1174,7 +1188,7 @@ export class TaskRun extends EventEmitter {
       }
     }
     // 超出历史保留上限的记录也保留在任务里，不能算作已撤销。
-    for (const c of t.changes || []) {
+    for (const c of t.changes) {
       if (kept.has(c.path) || !(c.ids || [c.id]).some(id => wanted.has(id))) continue;
       kept.add(c.path);
       unavailableFiles?.push(c.path);
@@ -1207,7 +1221,7 @@ export class TaskRun extends EventEmitter {
       text: sink.text, error: sink.error, approved: done, total: d.tasks.length,
     });
     if (!sink.error && sink.text) {
-      try { this.host.recordRoundSummary?.(d); } catch (e) { console.warn(tr('写入任务结果到记忆库失败：'), e.message); }
+      this.host.recordRoundSummary(d);
     }
     this.changed();
     this.host.save();
@@ -1218,7 +1232,7 @@ export class TaskRun extends EventEmitter {
   async maybeAutoMerge() {
     const d = this.data;
     if (d.closed || this.host.deleting || d.status !== 'done' || d.mode !== 'git' || d.autonomy !== 'auto'
-        || d.paused || d.pendingChecks?.length || this.thinking || this.inbox.length || d.summary?.error) return;
+        || d.paused || d.pendingChecks.length || this.thinking || this.inbox.length || d.summary?.error) return;
     try { await this.host.autoMerge(this); }
     catch (error) { this.pause({ type: 'merge', detail: error.message }); }
   }
@@ -1226,7 +1240,7 @@ export class TaskRun extends EventEmitter {
   async assertMergeTarget() {
     const d = this.data;
     if (d.mode !== 'git' || d.status !== 'done') throw new Error(tr('现在不能合并'));
-    if (d.pendingChecks?.length) throw new Error(tr('请先处理待确认的检查命令'));
+    if (d.pendingChecks.length) throw new Error(tr('请先处理待确认的检查命令'));
     if (!d.tasks.some((t) => t.status === 'approved')) throw new Error(tr('没有通过审查的子任务，不需要合并'));
     const { repo, baseBranch, intBranch } = d.git;
     const info = await G.repoInfo(repo);
@@ -1333,15 +1347,15 @@ export class TaskRun extends EventEmitter {
     }
     if ('checks' in patch) {
       const commands = planLines(patch.checks);
-      const confirmed = this.host.confirmedChecks || d.checks;
+      const confirmed = this.host.confirmedChecks;
       if (JSON.stringify(commands) !== JSON.stringify(confirmed)) {
-        const deferred = new Set([...confirmed.filter(cmd => !d.checks.includes(cmd)), ...(d.pendingChecks || [])]);
+        const deferred = new Set([...confirmed.filter(cmd => !d.checks.includes(cmd)), ...d.pendingChecks]);
         const active = commands.filter(cmd => !deferred.has(cmd));
         this.rememberCheckCommands(active);
         d.checks = active;
         this.host.confirmedChecks = commands;
-        d.proposedChecks = (d.proposedChecks || []).filter(cmd => !commands.includes(cmd));
-        d.pendingChecks = (d.pendingChecks || []).filter(cmd => !commands.includes(cmd));
+        d.proposedChecks = d.proposedChecks.filter(cmd => !commands.includes(cmd));
+        d.pendingChecks = d.pendingChecks.filter(cmd => !commands.includes(cmd));
       }
     }
     if ('maxFixes' in patch) d.maxFixes = roundSettings(patch, this.host.members).maxFixes;
@@ -1352,7 +1366,7 @@ export class TaskRun extends EventEmitter {
       for (const t of d.tasks) {
         if (['pending', 'ready'].includes(t.status) && !roles.execute.includes(t.assigneeId)) {
           t.assigneeId = roles.execute[0];
-          if (d.status === 'plan_review') d.planVersion = (d.planVersion || 0) + 1;
+          if (d.status === 'plan_review') d.planVersion++;
         }
       }
     }
@@ -1572,7 +1586,7 @@ export class TaskRun extends EventEmitter {
     for (const t of d.tasks) {
       if (!['running', 'verifying'].includes(t.status)) continue;
       const p = planned.get(t.id);
-      if ((newCriteria || !p || p.spec !== t.spec || p.assigneeId !== t.assigneeId || JSON.stringify(p.acceptance) !== JSON.stringify(t.acceptance || [])) && !stop.has(t.id)) stop.set(t.id, true);
+      if ((newCriteria || !p || p.spec !== t.spec || p.assigneeId !== t.assigneeId || JSON.stringify(p.acceptance) !== JSON.stringify(t.acceptance)) && !stop.has(t.id)) stop.set(t.id, true);
     }
     const stopped = [];
     for (const [id, keep] of stop) {
@@ -1592,7 +1606,7 @@ export class TaskRun extends EventEmitter {
       const what = [];
       if (o.title !== p.title) what.push('title');
       if (o.spec !== p.spec) what.push('spec');
-      if (newCriteria || JSON.stringify(o.acceptance || []) !== JSON.stringify(p.acceptance)) what.push('acceptance');
+      if (newCriteria || JSON.stringify(o.acceptance) !== JSON.stringify(p.acceptance)) what.push('acceptance');
       if (o.assigneeId !== p.assigneeId) what.push('assignee');
       if (o.deps.join() !== p.deps.join()) what.push('deps');
       const revived = o.status === 'cancelled';
@@ -1618,7 +1632,7 @@ export class TaskRun extends EventEmitter {
     d.tasks = next;
     if (r.acceptance) d.acceptance = r.acceptance;
     if (r.checks) d.proposedChecks = r.checks.filter(cmd => !this.host.confirmedChecks.includes(cmd));
-    d.planVersion = (d.planVersion || 0) + 1;
+    d.planVersion++;
     d.error = null;
 
     let hold = false;
@@ -1642,8 +1656,8 @@ export class TaskRun extends EventEmitter {
   async stopForChange(t, keep) {
     t.stopping = true;
     this.controllers.get(t.id)?.abort();
-    await this.dispatching.get(t.id)?.job.catch(() => {});
-    t.stopping = false;
+    try { await this.dispatching.get(t.id)?.job; }
+    finally { t.stopping = false; }
     const a = t.attempts.at(-1);
     const stopped = { task: t.id, title: t.title, keep };
     if (!keep && a) {
@@ -1686,8 +1700,8 @@ export class TaskRun extends EventEmitter {
     const changed = JSON.stringify([d.acceptance, d.checks]) !== previous;
     for (const t of d.tasks) {
       if (SETTLED.has(t.status)) continue;
-      const items = taskAcceptance && Object.hasOwn(taskAcceptance, t.id) ? planLines(taskAcceptance[t.id]) : t.acceptance || [];
-      if (!changed && JSON.stringify(items) === JSON.stringify(t.acceptance || [])) continue;
+      const items = taskAcceptance && Object.hasOwn(taskAcceptance, t.id) ? planLines(taskAcceptance[t.id]) : t.acceptance;
+      if (!changed && JSON.stringify(items) === JSON.stringify(t.acceptance)) continue;
       t.acceptance = items;
       this.resetFixes(t);
       if (t.status === 'review') {
@@ -1708,7 +1722,7 @@ export class TaskRun extends EventEmitter {
 }
 
 export async function taskFileDiff(host, round, t, file) {
-  const c = (t.changes || []).find((x) => x.path === file);
+  const c = t.changes.find((x) => x.path === file);
   if (!c) throw new Error(tr('这个子任务没有改这个文件'));
   if (c.sensitive || isSensitiveFile(file)) return { path: file, sensitive: true, before: null, after: null };
   if (round.mode === 'git') {

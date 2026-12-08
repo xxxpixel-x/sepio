@@ -344,7 +344,7 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
           const ev = msg.event || {};
           if (ev.type === 'content_block_start' && ev.content_block?.type === 'text') {
             if (blocks++ > 0 && text && !text.endsWith('\n')) emit('\n\n');
-            emit(ev.content_block.text || '');
+            emit(ev.content_block.text);
           } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
             emit(ev.delta.text);
           }
@@ -363,7 +363,7 @@ export async function runTurn({ system, prompt, images = [], skills = [], mcp = 
     const fail = (why) => {
       const err = new Error(friendly(why, bin, source));
       // 接不上原会话：原因有时只写在 stderr 里（比如 --resume-session-at 找不到消息，结果里只有 error_during_execution）
-      if (sessionId && /no conversation found|session.*not found|no message found with message\.uuid|unknown option.*resume-session-at/i.test(`${why}\n${r.stderr || ''}`)) err.resumeFailed = true;
+      if (sessionId && /no conversation found|session.*not found|no message found with message\.uuid|unknown option.*resume-session-at/i.test(`${why}\n${r.stderr}`)) err.resumeFailed = true;
       return err;
     };
     if (result?.is_error) throw fail(result.result || result.subtype);

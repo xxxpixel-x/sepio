@@ -22,7 +22,7 @@ export const meta = {
   usage: { tokens: true, context: true, quota: false }, // 按官方文档，未实测（没有 key）
 };
 
-const baseOf = (conn) => (conn?.baseUrl || GEMINI_BASE_URL).replace(/\/+$/, '');
+const baseOf = (conn) => (conn.baseUrl || GEMINI_BASE_URL).replace(/\/+$/, '');
 
 let modelCache = { key: null, at: 0, list: [], limits: {} };
 
@@ -34,9 +34,9 @@ export async function listModels(conn, { signal } = {}) {
     headers: { 'x-goog-api-key': conn.apiKey }, idleMs: 30_000, signal, name: 'Gemini',
   });
   if (!res.ok) throw new Error(`Gemini：${await errorText(res)}`);
-  const j = await readJson(res);
-  const limits = Object.fromEntries((j.models || []).filter((m) => m.inputTokenLimit).map((m) => [m.name.replace(/^models\//, ''), m.inputTokenLimit]));
-  const list = (j.models || [])
+  const models = (await readJson(res)).models || [];
+  const limits = Object.fromEntries(models.filter((m) => m.inputTokenLimit).map((m) => [m.name.replace(/^models\//, ''), m.inputTokenLimit]));
+  const list = models
     .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
     .map((m) => m.name.replace(/^models\//, ''))
     .filter((n) => /^gemini-/.test(n) && !/(image|tts|audio|live|embedding|vision|robotics|computer)/i.test(n));
@@ -47,7 +47,7 @@ export async function listModels(conn, { signal } = {}) {
 // 没指定模型时：挑版本号最高的 pro，其次 flash（不要 lite / 预览代号太怪的）
 function pickDefault(list) {
   const score = (n) => {
-    const v = parseFloat((n.match(/^gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
+    const v = parseFloat(n.match(/^gemini-(\d+(?:\.\d+)?)/)?.[1] || '0');
     const tier = /-pro\b/.test(n) ? 2 : /-flash\b/.test(n) && !/lite/.test(n) ? 1 : 0;
     const clean = /^gemini-[\d.]+-(pro|flash)(-latest)?$/.test(n) ? 0.5 : 0;
     return v * 10 + tier + clean;
@@ -93,17 +93,20 @@ export async function runTurn({ system, prompt, images = [], model, effort, conn
   let usageMeta = null; // usageMetadata：每个分片都带，取最后一个
   const searched = new Set();
   await readSse(res, (chunk) => {
+    if (!chunk) return;
     if (chunk.usageMetadata) usageMeta = chunk.usageMetadata;
     const c = chunk.candidates?.[0];
     if (!c) {
       if (chunk.promptFeedback?.blockReason) finish = tr('被拦截（{0}）', [chunk.promptFeedback.blockReason]);
       return;
     }
-    for (const p of c.content?.parts || []) {
-      if (p.text && !p.thought) { text += p.text; onDelta?.(p.text); }
+    const parts = c.content?.parts;
+    if (Array.isArray(parts)) for (const p of parts) {
+      if (typeof p?.text === 'string' && p.text && !p.thought) { text += p.text; onDelta?.(p.text); }
     }
-    for (const q of c.groundingMetadata?.webSearchQueries || []) {
-      if (!searched.has(q)) { searched.add(q); onActivity?.({ kind: 'search', label: tr('搜索：{0}', [brief(q, 60)]) }); }
+    const queries = c.groundingMetadata?.webSearchQueries;
+    if (Array.isArray(queries)) for (const q of queries) {
+      if (typeof q === 'string' && !searched.has(q)) { searched.add(q); onActivity?.({ kind: 'search', label: tr('搜索：{0}', [brief(q, 60)]) }); }
     }
     if (c.finishReason && c.finishReason !== 'STOP' && c.finishReason !== 'MAX_TOKENS') finish = c.finishReason;
   }, signal);

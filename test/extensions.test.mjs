@@ -380,6 +380,17 @@ test('GitHub Contents install downloads nested files and concurrent requests do 
   for (const [file,content] of Object.entries(files)) assert.equal(read(path.join(s.dir,file)),content);
 });
 
+test('invalid GitHub file names abort a catalog skill install before either fallback', async t => {
+  const urls = [];
+  const mgr = createExtensionsManager(libraryFixture(t, { fetchFn: async url => {
+    urls.push(url);
+    return json([{ type: 'file', name: '../outside' }]);
+  } }));
+  await assert.rejects(mgr.installSkill({ id: 'copy-editing', repo: 'fixture/skills' }), { code: 'ERR_INVALID_GITHUB_PATH' });
+  assert.deepEqual(urls, ['https://api.github.com/repos/fixture/skills/contents/']);
+  assert.deepEqual(mgr.listSkills(), []);
+});
+
 test('GitHub raw fallback enforces the byte limit even without a reliable Content-Length', async () => {
   const location = {repo:'fixture/skills',dir:'docs'}, limit = 5_000_000;
   const download = response => githubFiles(async url => {

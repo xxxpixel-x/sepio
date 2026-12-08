@@ -1,18 +1,20 @@
 // 一个空间同时只运行最后一轮。历史轮次直接读数据，不再创建会启动计时器的 TaskRun。
 import { t as tr } from './i18n.mjs';
-import { TaskRun, preflight, roundSettings, taskFileDiff } from './taskrun.mjs';
+import { TaskRun, normalizeRun, preflight, roundSettings, taskFileDiff } from './taskrun.mjs';
 import { patchRoles, roundRoles } from './task-roles.mjs';
 
 export function createRounds(host) {
   const runs = host.runs;
   if (runs.length && host.source) runs[0].source ??= host.source;
+  const current = host.isTask && runs.at(-1);
   for (const r of runs) {
+    if (r !== current) normalizeRun(r);
     r.roles ??= roundRoles(r, host.runHost.members);
     r.autonomy ??= roundSettings(r, host.runHost.members).autonomy;
     if (r.closed && !r.settle) r.settle = r.mode !== 'git' ? 'done' : r.merged ? 'merged'
       : r.git?.intPath && !r.git.removed && r.tasks.some(t => t.status === 'approved') ? 'kept' : 'discarded';
   }
-  host.current = host.isTask && runs.length ? new TaskRun(host.runHost, runs.at(-1)) : null;
+  host.current = current ? new TaskRun(host.runHost, current) : null;
   let transition = null;
   const jobs = new Set();
 
@@ -37,7 +39,7 @@ export function createRounds(host) {
 
   const settings = () => {
     const base = host.nextSettings || host.current?.data || host.initial || {};
-    return roundSettings({ ...base, checks: host.runHost.confirmedChecks ?? base.checks }, host.runHost.members);
+    return roundSettings({ ...base, checks: host.runHost.confirmedChecks }, host.runHost.members);
   };
 
   function find(id) {
@@ -101,7 +103,7 @@ export function createRounds(host) {
       host.assertWritable();
       const d = find();
       if (d.closed) throw new Error(tr('这一轮已经结束'));
-      if (d.pendingChecks?.length) throw new Error(tr('请先处理待确认的检查命令'));
+      if (d.pendingChecks.length) throw new Error(tr('请先处理待确认的检查命令'));
       const result = choice ?? (d.mode !== 'git' ? 'done' : d.merged ? 'merged' : 'kept');
       if (!(d.mode !== 'git' ? ['done'] : d.merged ? ['merged'] : ['merged', 'kept', 'discarded']).includes(result)) {
         throw new Error(tr('这一轮的结束方式无效'));

@@ -189,7 +189,7 @@ export function workerPrompt(space, run, task, { files = null, conflict = null, 
       if (d.status === 'skipped') {
         return `## ${d.id} ${d.title}（${who}，${STATUS_TEXT.skipped}）\n${tr('（该前置任务已跳过，未产生改动）')}`;
       }
-      const attempts = d.attempts || [];
+      const attempts = d.attempts;
       let i = attempts.findLastIndex((a) => !a.error && !['failed', 'question', 'cancelled', 'stopped'].includes(a.outcome));
       if (i < 0) i = attempts.length - 1;
       let rep = attempts[i]?.report || tr('（没有报告）');
@@ -298,15 +298,15 @@ export function planLines(value) {
 }
 
 export const taskCriteria = (run, task) => planLines([...(run.acceptance || []), ...(task.acceptance || [])]);
-const criteriaText = items => items.length ? tr('验收标准\n{0}', [escapeTags(items.map(s => '- ' + s).join('\n'))]) : '';
+const criteriaText = (items = []) => items.length ? tr('验收标准\n{0}', [escapeTags(items.map(s => '- ' + s).join('\n'))]) : '';
 
 export const verifierSystem = member => tr('tasks.verifier', [member.name]);
 export function verifierPrompt(run, task, checks, changes) {
   return [
     tr('# 你的子任务 {0}：{1}\n{2}', [task.id, task.title, task.spec]),
-    ...(run.notes || []), ...(task.notes || []).map(n => n.text),
+    ...run.notes, ...task.notes.map(n => n.text),
     tr('验收标准\n{0}', [JSON.stringify(taskCriteria(run, task))]),
-    tr('改动的文件：{0}', [(task.changes || []).map(c => c.path).join('\n')]),
+    tr('改动的文件：{0}', [task.changes.map(c => c.path).join('\n')]),
     changes, tr('检查结果\n{0}', [JSON.stringify(checks.map(({ cmd, code, out }) => ({ cmd, code, out })))]),
   ].filter(Boolean).map(escapeTags).join('\n\n');
 }
@@ -394,7 +394,7 @@ export function normalizePlan(rawTasks, members, fallbackId, { max = 12, execute
     if (from === target) return true;
     if (seen.has(from)) return false;
     seen.add(from);
-    return (byId.get(from)?.deps || []).some((d) => reaches(d, target, seen));
+    return byId.get(from).deps.some((d) => reaches(d, target, seen));
   };
   for (const t of tasks) t.deps = t.deps.filter((d) => !reaches(d, t.id));
   return tasks;
@@ -409,7 +409,7 @@ function progressText(space, run) {
     const who = space.members.find((m) => m.id === t.assigneeId)?.name || '?';
     const a = t.attempts.at(-1);
     const lines = [tr('## {0} {1}（负责：{2}，{3}{4}）', [t.id, t.title, who, STATUS_TEXT[t.status] || t.status, t.deps?.length ? tr('，依赖 {0}', [t.deps.join('、')]) : ''])];
-    lines.push(t.spec, criteriaText(t.acceptance || []));
+    lines.push(t.spec, criteriaText(t.acceptance));
     if (t.notes?.length) lines.push(tr('已有的补充说明：\n{0}', [t.notes.map((n) => `- ${n.text}`).join('\n')]));
     if (t.status === 'running' && a) {
       const acts = (a.activities || []).slice(-8).map((x) => `- ${x.label}`).join('\n');
@@ -431,7 +431,7 @@ export function triagePrompt(space, run, text, { history = [], key = newKey(), m
   const parts = [escapeTags(memory)];
   parts.push(tr('# 现在的阶段\n{0}', [run.status === 'done' ? tr('所有子任务都结束了，你已经写过总结；用户还没有结束这个任务。') : run.status === 'plan_review' ? tr('计划还在等用户确认，还没开始执行。') : tr('正在执行。')]));
   parts.push(tr('# 计划和进展\n{0}', [escapeTags(progressText(space, run) || tr('（还没有子任务）'))]));
-  parts.push(criteriaText(run.acceptance || []));
+  parts.push(criteriaText(run.acceptance));
   parts.push(objective(run, key), decisionsText(run, key));
   if (history.length) parts.push(tr('# 之前的对话\n{0}', [history.map((m) => said(key, m.name, attachmentText(m, space.workspacePath), m.kind === 'user')).join('\n\n')]));
   parts.push(tr('# 用户刚发来的消息\n{0}', [said(key, '', text, true)]));

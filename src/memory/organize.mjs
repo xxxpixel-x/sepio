@@ -239,9 +239,9 @@ export function existingMemory(memory, { maxTokens = 12000, query = '' } = {}) {
   let orderedFactIds;
   if (query && factCandidates.length) {
     const scored = new Map(memory.search(query, { limit: factCandidates.length }).map((r) => [r.entry.id, r.score]));
-    orderedFactIds = [...factCandidates].sort((a, b) => (scored.get(b.id) || 0) - (scored.get(a.id) || 0) || b.id - a.id).map((e) => e.id);
+    orderedFactIds = factCandidates.sort((a, b) => (scored.get(b.id) || 0) - (scored.get(a.id) || 0) || b.id - a.id).map((e) => e.id);
   } else {
-    orderedFactIds = [...factCandidates].sort((a, b) => b.id - a.id).map((e) => e.id);
+    orderedFactIds = factCandidates.sort((a, b) => b.id - a.id).map((e) => e.id);
   }
   addSection(memory.render({ layer: 2 }));
   for (const line of memory.lines([...openIds, ...orderedFactIds])) {
@@ -250,8 +250,21 @@ export function existingMemory(memory, { maxTokens = 12000, query = '' } = {}) {
   return sections.join('\n');
 }
 
-export function recordApprovedResults(memory, tasks, ctx = context([], freezeTasks(tasks)), record = { added: [], rejected: [], notes: [] }) {
-  const working = memory.entries().map((e) => ({ ...e }));
+// 同批后续操作需要看见新状态。已加载的快照保持冻结，只复制被修改的条目。
+function projectEntry(working, entry, id) {
+  for (const [targets, status] of [[entry.supersedes, 'superseded'], [entry.resolves, 'resolved']]) {
+    for (const target of targets || []) {
+      const index = working.findIndex(e => e.id === target);
+      if (index >= 0) working[index] = { ...working[index], status, by: id };
+    }
+  }
+  working.push(entry.supersededBy
+    ? { ...entry, id, status: 'superseded', by: entry.supersededBy }
+    : { ...entry, id, status: 'active' });
+}
+
+export function recordApprovedResults(memory, tasks, ctx = context([], tasks), record = { added: [], rejected: [], notes: [] }) {
+  const working = [...memory.entries()];
   const recorded = new Set(working.filter((e) => e.type === 'result')
     .flatMap((e) => (e.source.tasks || []).filter((ref) => ref.startsWith(e.task + '/'))));
   const accepted = [];
@@ -261,12 +274,7 @@ export function recordApprovedResults(memory, tasks, ctx = context([], freezeTas
     if (!op || recorded.has(op.source.tasks[0])) continue;
     const r = check(op, working, ctx);
     if (!r.ok) { record.rejected.push({ op, reason: r.reason }); continue; }
-    const saved = { ...r.entry, id: ++nextId, status: 'active' };
-    for (const id of saved.supersedes || []) {
-      const old = working.find((e) => e.id === id);
-      if (old) { old.status = 'superseded'; old.by = saved.id; }
-    }
-    working.push(saved);
+    projectEntry(working, r.entry, ++nextId);
     accepted.push(r.entry);
     if (r.note) record.notes.push(r.note);
   }
@@ -303,7 +311,7 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
     if (!signal?.aborted && (retrySeqs.length || lastRejected.length)) memory.setLastSeq(since, { retrySeqs: [], lastRejected: [] });
   } else {
     const from = allMessages.findLast((m) => m.seq <= since)?.ts ?? 0;
-    const contextOpts = host.contextOptions?.(writer) || {};
+    const contextOpts = host.contextOptions?.(writer);
     const windowTokens = contextWindowFor(writer, contextOpts);
     const maxExistingTokens = Math.min(12000, Math.max(1000, Math.floor(windowTokens * 0.25)));
     const batchQuery = [...batch.map((m) => [m.text, ...m.changes].join(' ')), ...handoffs.map((h) => h.summary)].join('\n').slice(0, 4000);
@@ -328,7 +336,7 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
       if (!result) record.error = tr('整理结果不是有效的 JSON');
       else {
         // 批内使用同一内存快照顺序校验并一次性同步追加，整批只重写一次 memory.md。
-        const working = memory.entries().map((e) => ({ ...e }));
+        const working = [...memory.entries()];
         let nextId = memory.latestId;
         const accepted = [];
         const nextRetry = new Set(), feedback = [];
@@ -348,20 +356,10 @@ export async function organize(host, memory, { writer, since = memory.lastSeq, s
             }
             continue;
           }
-          const projected = { ...r.entry, id: ++nextId, status: r.entry.supersededBy ? 'superseded' : 'active', ...(r.entry.supersededBy ? { by: r.entry.supersededBy } : {}) };
-          for (const id of projected.supersedes || []) {
-            const old = working.find((e) => e.id === id);
-            if (old) { old.status = 'superseded'; old.by = projected.id; }
-          }
-          for (const id of projected.resolves || []) {
-            const old = working.find((e) => e.id === id);
-            if (old) { old.status = 'resolved'; old.by = projected.id; }
-          }
-          working.push(projected);
+          projectEntry(working, r.entry, ++nextId);
           accepted.push(r.entry);
           if (r.note) record.notes.push(r.note);
         }
-        if (signal?.aborted) throw Object.assign(new Error(tr('整理已取消')), { aborted: true });
         if (accepted.length) {
           const saved = memory.append(accepted);
           for (const s of saved) record.added.push(s.id);
@@ -453,5 +451,3 @@ export function recordPlanDecisions(memory, run) {
   }
   if (batch.length) memory.append(batch);
 }
-
-export { normalizeOrganizerResult };

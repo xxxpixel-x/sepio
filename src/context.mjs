@@ -59,13 +59,13 @@ export async function withOverflowRetry(host, member, sink, build, send, signal,
 const emptyMemory = () => ({ prefix: '', l1: '', l2: '', extras: '', entryIds: [], layerOneIds: [], activeLayerOneIds: [], mandatoryIds: [], truncatedMandatory: false });
 
 /** 原文和条目详情给无法直读 memoryDir 的成员；优先本轮用户/对话明确点名，不把自动渲染出的引用再次当查询。 */
-function originals(memory, messages, references, hits, included) {
+function originals(memory, messages, references, hits) {
   const explicitIds = new Set(), seqs = new Set();
   const refText = String(references || '');
   // 分开解析「消息 N」与条目「#N」，先提取明确点名的消息编号再提取条目编号（避免「消息 #N」被当成条目 #N）。
   const withoutMsgRefs = refText.replace(/(?:消息|message)\s*#?(\d+)/gi, (_, n) => { seqs.add(+n); return ' '; });
   for (const match of withoutMsgRefs.matchAll(/#(\d+)\b/g)) explicitIds.add(+match[1]);
-  for (const entry of hits) for (const seq of entry.source?.messages || []) seqs.add(seq);
+  for (const entry of hits) for (const seq of entry.source.messages || []) seqs.add(seq);
   let remaining = 4000;
   const parts = [], entryIds = [];
   for (const id of [...explicitIds].slice(0, 5)) {
@@ -77,7 +77,7 @@ function originals(memory, messages, references, hits, included) {
       entryIds.push(id);
       remaining -= detail.length;
     }
-    for (const seq of entry.source?.messages || []) seqs.add(seq);
+    for (const seq of entry.source.messages || []) seqs.add(seq);
   }
   for (const seq of [...seqs].slice(0, 5)) {
     if (remaining < 30) break;
@@ -91,7 +91,7 @@ function originals(memory, messages, references, hits, included) {
   return { text: join(parts), entryIds };
 }
 
-export function memoryForTurn({ memory, memoryDir, task, query = '', references = query, messages = [], sinceId, api, canReadMemoryDir }, { extras = true, budget, mandatoryOnly = false } = {}) {
+export function memoryForTurn({ memory, memoryDir, task, query = '', references = query, messages = [], sinceId, canReadMemoryDir }, { extras = true, budget, mandatoryOnly = false } = {}) {
   if (!memory) return emptyMemory();
   const canReadDir = canReadMemoryDir === true;
   const heading = tr('# 空间记忆库') + '\n';
@@ -108,7 +108,7 @@ export function memoryForTurn({ memory, memoryDir, task, query = '', references 
   const hitIds = hits.map((e) => e.id);
   const detail = hitIds.length ? memory.render({ layer: 3, ids: hitIds }) : '';
   const included = [...one.entryIds, ...hitIds];
-  const source = extras && !canReadDir && !mandatoryOnly ? originals(memory, messages, references, hits, included) : { text: '', entryIds: [] };
+  const source = extras && !canReadDir && !mandatoryOnly ? originals(memory, messages, references, hits) : { text: '', entryIds: [] };
   const hint = dirHint && (one.text || directory || detail || (extras && sinceId == null && memory.entries().length)) ? dirHint : '';
   const l1Body = join([one.text, hint]);
   const l1 = l1Body ? escapeTags(heading + l1Body) : '';
@@ -122,9 +122,9 @@ export function memoryForTurn({ memory, memoryDir, task, query = '', references 
     l2,
     extras: escapeTags(!canReadDir && extraText ? tr('# 相关原文') + '\n' + extraText : extraText),
     layerOneIds: one.entryIds,
-    activeLayerOneIds: one.activeIds ?? one.entryIds,
-    mandatoryIds: one.mandatoryIds ?? [],
-    truncatedMandatory: !!one.truncatedMandatory,
+    activeLayerOneIds: one.activeIds,
+    mandatoryIds: one.mandatoryIds,
+    truncatedMandatory: one.truncatedMandatory,
     entryIds: uniqueIds([...included, ...source.entryIds]),
   };
 }
@@ -203,7 +203,7 @@ export function assembleContext({ system, tokenBudget, imports = [], lines = [],
     mem = memory({ extras: false, budget: available });
     if (mem.truncatedMandatory || size() > tokenBudget) {
       const mandatoryMem = memory({ extras: false, mandatoryOnly: true });
-      mem = mandatoryMem.mandatoryIds?.length ? mandatoryMem : emptyMemory();
+      mem = mandatoryMem.mandatoryIds.length ? mandatoryMem : emptyMemory();
     }
   }
   // 6. 极小窗口下头尾摘录导入 / 提要 / 交接 / 超长单条消息
@@ -231,8 +231,7 @@ export function assembleContext({ system, tokenBudget, imports = [], lines = [],
   }
   const s = sections();
   // 只按有效/必送 ID 计算未送达游标，防止裁剪掉已失效旧行导致 lastMemoryId 倒退。
-  const trackIds = initial.activeLayerOneIds || initial.layerOneIds;
-  const firstUnsent = trackIds?.find((id) => !mem.entryIds.includes(id));
+  const firstUnsent = initial.activeLayerOneIds.find((id) => !mem.entryIds.includes(id));
   if (firstUnsent != null) lastMemoryId = firstUnsent - 1;
   const omitted = lines.slice(0, cut);
   let omittedSeq = 0;

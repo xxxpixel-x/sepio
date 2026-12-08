@@ -182,7 +182,7 @@ export class Chat {
 
   longSession(member) {
     const r = this.host.registry;
-    return !!(r.supportsResume(member.engine) || r.supportsPrivateSessions?.(member.engine));
+    return !!(r.supportsResume(member.engine) || r.supportsPrivateSessions(member.engine));
   }
 
   turnAccess(member, isApi) {
@@ -208,7 +208,7 @@ export class Chat {
       tokenBudget = Math.min(tokenBudget, Math.max(cap, 8000));
     }
     return buildTurnContext(space, member, {
-      system, reason: this.solo ? 'solo' : reason, api, canReadMemoryDir: !!h.memoryDir && !!h.registry.supportsReadOnlyDirs?.(member.engine),
+      system, reason: this.solo ? 'solo' : reason, api, canReadMemoryDir: !!h.memoryDir && h.registry.supportsReadOnlyDirs(member.engine),
       files: api ? (h.ws.readOnlySnapshot?.() ?? h.ws.snapshot()) : null,
       since: resume ? state.seen : null, recent: fresh && this.solo ? recentStart(space.messages, RECENT_ROUNDS) : null,
       importBlocks: importBlocks(space.messages, { from: resume ? state.seen : 0, excludeId: resume ? state.importId : null, briefs: resume ? state.briefs || {} : null }),

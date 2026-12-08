@@ -85,7 +85,7 @@ export function resumeOpts(resume, state) {
 export function forkedSessionIds(hosts) {
   const ids = new Set();
   for (const host of hosts) {
-    for (const st of Object.values(host.memberState || {})) if (st?.importId && !st.fork && st.sessionId) ids.add(st.sessionId);
+    for (const st of Object.values(host.memberState)) if (st?.importId && !st.fork && st.sessionId) ids.add(st.sessionId);
   }
   return ids;
 }
@@ -183,7 +183,7 @@ function pickMember(host, engine, memberId) {
 }
 
 function assertIdle(host) {
-  host.assertWritable?.();
+  host.assertWritable();
   if (host.chatRunning) throw new Error(tr('请先停止当前讨论再导入'));
   if (host.importing) throw new Error(tr('正在整理另一段导入的对话，稍等'));
 }
@@ -207,7 +207,7 @@ export function importSession(host, opts = {}, session) {
   const member = noMember ? null : pickMember(host, s.engine, opts.memberId);
   const resume = !!member && host.registry.continuesImports(s.engine);
   const members = host.members;
-  const writer = resume ? member : members.find((m) => m.id === opts.writerId) || members.find((m) => m.id !== member?.id) || member || members[0];
+  const writer = resume ? member : members.find((m) => m.id === opts.writerId) || members.find((m) => m.id !== member?.id) || members[0];
 
   const { keep, skipped, early } = mode === 'topic' ? { keep: s.entries, skipped: 0, early: [] } : plan(s.entries, mode, opts.fromIndex);
   const last = s.entries.at(-1);
@@ -442,7 +442,7 @@ export function syncBriefs(host, changes) {
 
 /** 处理简报上待确认的修改：accept 采用（以文件为准），revert 撤销（文件恢复成确认过的版本）。 */
 export function resolveBrief(host, id, action) {
-  host.assertWritable?.();
+  host.assertWritable();
   const m = rootOf(host, id);
   if (m.mode !== 'topic' || !m.briefPending) throw new Error(tr('简报没有待确认的修改'));
   if (action === 'accept') {

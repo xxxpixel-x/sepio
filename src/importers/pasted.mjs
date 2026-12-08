@@ -23,7 +23,7 @@ export function stage(input, fileName) {
     const id = randomUUID();
     const s = { id, title: c.title || tr('粘贴的对话'), sourceLabel: c.sourceLabel || meta.label, cwd: '', entries: c.entries };
     staged.set(id, s);
-    const last = c.entries.reduce((n, e) => Math.max(n, e.ts || 0), 0);
+    const last = c.entries.reduce((n, e) => Math.max(n, e.ts), 0);
     return { id, title: s.title, sourceLabel: s.sourceLabel, cwd: '', updatedAt: last || Date.now(), source: meta.id, engine: null };
   });
 }
