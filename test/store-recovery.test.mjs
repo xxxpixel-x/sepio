@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Store, SPACE_SCHEMA_VERSION } from '../src/store.mjs';
 import { Space } from '../src/space.mjs';
+import { physicalPath } from '../src/paths.mjs';
 import { startServer } from '../src/app-server.mjs';
 import { apiRequest, makeSpace, tempDir } from './helpers.mjs';
 
@@ -250,7 +251,8 @@ test('shutdown flushes streaming progress and deleting a shared workspace remove
     fs.writeFileSync(path.join(other.dir, suffix), 'fixture');
   }
   fs.writeFileSync(other.store.file(other.id) + '.corrupt.1', 'fixture');
-  other.hooks.folderInUse = p => p === other.dir || p === other.workspacePath;
+  const usedDirs = new Set([physicalPath(other.dir), physicalPath(other.workspacePath)]);
+  other.hooks.folderInUse = p => usedDirs.has(physicalPath(p));
   await other.remove();
   assert.deepEqual(fs.readdirSync(other.dir), ['files']);
   assert.deepEqual(list(other.store.dir, other.id + '.json'), []);

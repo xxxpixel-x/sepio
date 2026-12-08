@@ -484,7 +484,7 @@ for (const kind of ['private','linked','copied']) test('Claude and Codex isolate
     const config = isolationArgs(opts.codexHome,{skills,agentsSkillsDir:opts.agentsSkillsDir}).find(s => s.startsWith('skills.config='));
     const disabled = p => config.includes(`{path=${JSON.stringify(p)},enabled=false}`);
     assert.ok(disabled(path.join(opts.agentsSkillsDir,'personal','SKILL.md')));
-    assert.equal(disabled(file),kind === 'linked' && !selected);
+    assert.equal(disabled(fs.realpathSync(file)),kind === 'linked' && !selected);
     // A fallback copy has its own contents. The member always receives the managed original.
     assert.equal(disabled(path.join(opts.agentsSkillsDir,skill.id,'SKILL.md')),kind === 'copied' || (kind === 'linked' && !selected));
   }

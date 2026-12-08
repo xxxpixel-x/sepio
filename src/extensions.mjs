@@ -160,7 +160,7 @@ export function createExtensionsManager({
           const link = { path: target, method: 'copy' };
           cliLinks.push(link);
           link.identity = copyIdentity(fs.lstatSync(target, { bigint: true }));
-          fs.cpSync(dir, target, { recursive: true, force: false, errorOnExist: true });
+          fs.cpSync(dir, target, { recursive: true });
         }
       }
       const record = { id, name: skillInfo(dir).name, dir, cliLinks,
